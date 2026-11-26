@@ -162,6 +162,7 @@ std::unique_ptr<SceneAsset> billboardsAsset;
 std::unique_ptr<SceneAsset> treesAsset;
 std::unique_ptr<SceneAsset> containersAsset;
 std::unique_ptr<SceneAsset> towerAsset;
+std::unique_ptr<SceneAsset> pineForestAsset;
 std::array<CarState, CAR_COUNT> cars;
 int focusedCar = 0;
 bool carsMoving = true;
@@ -461,7 +462,7 @@ void loadSceneCoords() {
         }
     }
 
-    const char* colliderNames[7] = {"pit_building", "grandstand", "crowd", "billboards", "trees", "containers", "tower"};
+    const char* colliderNames[5] = {"pit_building", "grandstand", "crowd", "containers", "tower"};
     for (const char* name : colliderNames) {
         size_t colliderBegin = text.find("\"" + std::string(name) + "\"");
         if (colliderBegin == std::string::npos) continue;
@@ -712,6 +713,8 @@ void updateManualCar(CarState& state, float dt) {
     float travelled = glm::dot(target - position, forward);
     state.wheelSpin = std::fmod(state.wheelSpin - travelled / WHEEL_RADIUS, 2.0f * 3.14159265f);
 
+
+
     state.pose = glm::translate(glm::mat4(1.0f), target)
                * glm::rotate(glm::mat4(1.0f), state.yaw, glm::vec3(0.0f, 1.0f, 0.0f))
                * glm::rotate(glm::mat4(1.0f), state.roll, glm::vec3(1.0f, 0.0f, 0.0f));
@@ -801,6 +804,7 @@ void initModels() {
     treesAsset = loadModel("trees");
     containersAsset = loadModel("containers");
     towerAsset = loadModel("tower");
+    pineForestAsset = loadModel("pine_forest");
 
     carBody = loadModel("car_body");
     const char* wheelNames[4] = {"wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"};
@@ -1247,6 +1251,7 @@ void renderShadowPass() {
     if (treesAsset) drawDepth(treesAsset->model, treesAsset->transform);
     if (containersAsset) drawDepth(containersAsset->model, containersAsset->transform);
     if (towerAsset) drawDepth(towerAsset->model, towerAsset->transform);
+    if (pineForestAsset) drawDepth(pineForestAsset->model, pineForestAsset->transform);
     if (crowdAsset) drawDepth(crowdAsset->model, crowdAsset->transform);
     for (const CarState& state : cars) {
         drawDepth(carBody->model, state.bodyTransform);
@@ -1310,6 +1315,7 @@ void renderScene(float dt) {
     if (treesAsset) drawLit(treesAsset->model, treesAsset->transform, glm::vec3(1.0f), 0.0f);
     if (containersAsset) drawLit(containersAsset->model, containersAsset->transform, glm::vec3(1.0f), 0.0f);
     if (towerAsset) drawLit(towerAsset->model, towerAsset->transform, glm::vec3(1.0f), 0.0f);
+    if (pineForestAsset) drawLit(pineForestAsset->model, pineForestAsset->transform, glm::vec3(1.0f), 0.0f);
 
     // Animated crowd: subtle vertical oscillation + slight rotation (applause/enthusiasm)
     if (crowdAsset) {

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "polyhaven": {
+      "command": "npx",
+      "args": ["-y", "polyhaven-mcp"],
+      "env": {}
+    },
+    "blender": {
+      "command": "uvx",
+      "args": ["blender-mcp"],
+      "env": {}
+    }
+  }
+}

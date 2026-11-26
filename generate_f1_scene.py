@@ -35,11 +35,13 @@ MATERIALS = {
     "ground": ("grass.png", "grass.png", (0.55, 0.55, 0.55), (0.02, 0.02, 0.02), 8),
     "car_body": ("car_body.png", "car_body.png", (0.85, 0.85, 0.85), (0.90, 0.90, 0.90), 128),
     "wheels": ("asphalt.png", "asphalt_specular.png", (0.20, 0.20, 0.20), (0.05, 0.05, 0.05), 16),
+    "pine_forest": ("pine_forest.png", "pine_forest_specular.png", (0.25, 0.45, 0.20), (0.02, 0.02, 0.02), 8),
 }
 
 EXPORTS = [
     "track", "curbs", "barriers", "pit_building", "grandstand", "start_bridge",
     "light_poles", "ground", "car_body", "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr",
+    "pine_forest",
 ]
 
 WHEEL_POSITIONS = {
@@ -139,12 +141,36 @@ def gen_textures():
             rgb = (150 + n, 18 + n * 0.3, 24 + n * 0.4)
         return tuple(_clamp(c) for c in rgb) + (255,)
 
+    def pine_forest(x, y):
+        # Bark/needles texture: vertical strips with noise
+        n = _hash01(x, y, 81) * 20 - 10
+        base_g = 70 + 30 * _smooth(_grid(31, 8), x, y)
+        base_b = 15 + 10 * _smooth(_grid(32, 16), x, y)
+        # Vertical grain
+        stripe = (x // 32) % 4
+        if stripe == 0:
+            rgb = (_clamp(40 + n), _clamp(base_g + n * 0.5), _clamp(base_b + n * 0.3))
+        elif stripe == 1:
+            rgb = (_clamp(50 + n), _clamp(base_g + 10 + n * 0.4), _clamp(base_b + n * 0.2))
+        elif stripe == 2:
+            rgb = (_clamp(35 + n), _clamp(base_g + 20 + n * 0.6), _clamp(base_b + 5 + n * 0.4))
+        else:
+            rgb = (_clamp(45 + n), _clamp(base_g + 5 + n * 0.3), _clamp(base_b + n * 0.2))
+        return tuple(_clamp(c) for c in rgb) + (255,)
+
+    def pine_forest_spec(x, y):
+        # Low specular for organic material
+        v = _clamp(8 + 16 * _smooth(_grid(33, 8), x, y))
+        return (v, v, v, 255)
+
     _png(OUT / "asphalt.png", asphalt)
     _png(OUT / "asphalt_specular.png", asphalt_spec)
     _png(OUT / "curb.png", curb)
     _png(OUT / "concrete.png", concrete)
     _png(OUT / "grass.png", grass)
     _png(OUT / "car_body.png", car_body)
+    _png(OUT / "pine_forest.png", pine_forest)
+    _png(OUT / "pine_forest_specular.png", pine_forest_spec)
 
 def to_gl(p):
     x, y, z = p
@@ -265,11 +291,13 @@ def _oriented(verts, face, target):
     return face if n[0] * target[0] + n[1] * target[1] + n[2] * target[2] >= 0 else list(reversed(face))
 
 
+# Control points, rotated so index 0 is the start/finish line. main.cpp rebuilds
+# this same Catmull-Rom curve, so it must receive the control points, not a subsample.
 WAYPOINTS = [
-    (-160, -40), (-100, -40), (-40, -40), (20, -40), (90, -40), (150, -40),
-    (190, -15), (200, 25), (185, 65), (150, 90), (105, 105), (60, 100),
-    (20, 80), (-15, 55), (-45, 40), (-80, 50), (-115, 75), (-150, 85),
-    (-180, 55), (-190, 15), (-180, -20),
+    (0, -40), (20, -40), (90, -40), (150, -40), (190, -15), (200, 25),
+    (185, 65), (150, 90), (105, 105), (60, 100), (20, 80), (-15, 55),
+    (-45, 40), (-80, 50), (-115, 75), (-150, 85), (-180, 55), (-190, 15),
+    (-180, -20), (-160, -40), (-100, -40), (-40, -40),
 ]
 
 
@@ -423,6 +451,84 @@ def build_light_poles(nodes):
     return ob, heads
 
 
+def build_pine_forest(nodes):
+    """Low-poly pine forest: trunk cylinder + 3 stacked cones per tree.
+    Placed on both sides of track, outside barrier + runoff zone.
+    Single mesh, 1 material, ~150 tris/tree."""
+    verts, faces = [], []
+    rng = random.Random(2024)
+    # Distance from centerline to start placing trees (outside barriers + runoff)
+    inner_offset = BARRIER_OFFSET + 4.0   # just outside barrier
+    outer_offset = BARRIER_OFFSET + 28.0  # forest depth
+    spacing = 6.0                         # distance between trees along track
+    
+    n = len(nodes)
+    tree_positions = []
+    
+    for side in (1, -1):
+        dist_accum = 0.0
+        for i in range(n):
+            x, y, tx, ty, lx, ly, dist = nodes[i]
+            # Next node for segment length
+            j = (i + 1) % n
+            nx, ny = nodes[j][0], nodes[j][1]
+            seg_len = math.hypot(nx - x, ny - y)
+            
+            # Place trees along this segment
+            while dist_accum < seg_len:
+                t = dist_accum / seg_len
+                bx = x + (nx - x) * t
+                by = y + (ny - y) * t
+                # Offset perpendicular to track
+                off = inner_offset + rng.uniform(0, outer_offset - inner_offset)
+                tx_pos = bx + lx * side * off
+                ty_pos = by + ly * side * off
+                tree_positions.append((tx_pos, ty_pos, rng.uniform(0, 2*math.pi)))
+                dist_accum += spacing
+            dist_accum -= seg_len
+    
+    # Build each tree: trunk + 3 foliage cones
+    for tx, ty, rot in tree_positions:
+        # Trunk: cylinder at base
+        trunk_h = rng.uniform(3.5, 5.0)
+        trunk_r = rng.uniform(0.12, 0.18)
+        base = len(verts)
+        segments = 8
+        for k in range(segments):
+            a = 2 * math.pi * k / segments
+            u, v = math.cos(a) * trunk_r, math.sin(a) * trunk_r
+            verts.append((tx + u, ty + v, 0.0))
+            verts.append((tx + u, ty + v, trunk_h))
+        for k in range(segments):
+            k2 = (k + 1) % segments
+            faces.append([base + 2*k, base + 2*k2, base + 2*k2 + 1, base + 2*k + 1])
+        faces.append([base + 2*k + 1 for k in range(segments)])  # top cap
+        faces.append([base + 2*k for k in range(segments)][::-1])  # bottom cap
+        
+        # Foliage: 3 stacked cones
+        cone_h = trunk_h + rng.uniform(1.8, 2.5)
+        for layer in range(3):
+            layer_h = cone_h + layer * 1.4
+            layer_r = 1.4 * (1.0 - layer * 0.28)
+            cbase = len(verts)
+            # Cone center slightly above trunk
+            cx, cy, cz = tx, ty, layer_h
+            for k in range(segments):
+                a = 2 * math.pi * k / segments
+                u, v = math.cos(a) * layer_r, math.sin(a) * layer_r
+                verts.append((cx + u, cy + v, cz - 0.7))
+                verts.append((cx + u, cy + v, cz + 0.7))
+            for k in range(segments):
+                k2 = (k + 1) % segments
+                faces.append([cbase + 2*k, cbase + 2*k2, cbase + 2*k2 + 1, cbase + 2*k + 1])
+            faces.append([cbase + 2*k + 1 for k in range(segments)])  # top
+            faces.append([cbase + 2*k for k in range(segments)][::-1])  # bottom
+    
+    ob = new_object("pine_forest", verts, faces, "pine_forest")
+    box_uv(ob, 4.0)
+    return ob, bbox_gl(verts)
+
+
 def build_car_body():
     verts, faces = [], []
     add_box(verts, faces, (2.75, 0, 0.18), (0.5, 1.95, 0.06))
@@ -563,7 +669,8 @@ def add_lights(heads):
 
 
 def verify():
-    textures = ["asphalt.png", "asphalt_specular.png", "curb.png", "concrete.png", "grass.png", "car_body.png"]
+    textures = ["asphalt.png", "asphalt_specular.png", "curb.png", "concrete.png", "grass.png", "car_body.png",
+                "pine_forest.png", "pine_forest_specular.png"]
     for name in textures:
         path = OUT / name
         assert path.exists(), name
@@ -623,6 +730,7 @@ def main():
     objs["car_body"] = build_car_body()
     for name in WHEEL_POSITIONS:
         objs[name] = build_wheel(name)
+    objs["pine_forest"], pine_box = build_pine_forest(nodes)
 
     for name in EXPORTS:
         export_obj(objs[name], OUT / f"{name}.obj")
@@ -634,8 +742,7 @@ def main():
         objs[name].location = (pos[0], -40 + pos[1], pos[2])
     add_lights(heads)
 
-    step = max(1, len(nodes) // 16)
-    waypoints = [to_gl((nodes[i][0], nodes[i][1], 0.0)) for i in range(0, len(nodes), step)][:16]
+    waypoints = [to_gl((x, y, 0.0)) for x, y in WAYPOINTS]
     coords = {
         "coordinate_system": "OpenGL: X'=X, Y'=Z, Z'=-Y (same axes as the exported OBJ files)",
         "track": {
@@ -655,6 +762,7 @@ def main():
             "pit_building": pit_box,
             "grandstand": grandstand_box,
             "start_bridge": bridge_box,
+            "pine_forest": pine_box,
         },
     }
     (OUT / "scene_coords.json").write_text(json.dumps(coords, indent=2) + "\n", encoding="utf-8")

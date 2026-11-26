@@ -37,6 +37,27 @@ GRANDSTAND_AABB = SCENE_COORDS["aabb"]["grandstand"]
 PIT_AABB = SCENE_COORDS["aabb"]["pit_building"]
 
 
+def track_distance(x, z):
+    """Distance from (x, z) to the Catmull-Rom centreline main.cpp drives."""
+    pts = [(w[0], w[2]) for w in WAYPOINTS]
+    n = len(pts)
+    best = 1e9
+    for i in range(n):
+        p0, p1 = pts[(i - 1) % n], pts[i]
+        p2, p3 = pts[(i + 1) % n], pts[(i + 2) % n]
+        for j in range(24):
+            t = j / 24
+            t2, t3 = t * t, t * t * t
+            a = 0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t
+                       + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2
+                       + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3)
+            b = 0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t
+                       + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2
+                       + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
+            best = min(best, math.hypot(x - a, z - b))
+    return best
+
+
 def _png(path, pixel_fn):
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
@@ -405,6 +426,8 @@ def build_billboards():
                 continue
             bx = x + nx * (BARRIER_OFFSET + 4 + rng.uniform(0, 3))
             bz = z + nz * (BARRIER_OFFSET + 4 + rng.uniform(0, 3))
+            if track_distance(bx, bz) < 11.0:
+                continue
             by = 4.0 + rng.uniform(0, 3)
             # Billboard: vertical panel
             w = rng.uniform(6, 10)
@@ -439,6 +462,8 @@ def build_trees():
             # Jitter position
             bx = x + nx * offset + rng.uniform(-4, 4)
             bz = z + nz * offset + rng.uniform(-4, 4)
+            if track_distance(bx, bz) < 11.0:
+                continue
             by = 0.0
             if rng.random() < 0.6:
                 # Tree: trunk + foliage cone
@@ -467,13 +492,13 @@ def build_containers():
     """Shipping containers and service buildings near pit lane."""
     verts, faces = [], []
     rng = random.Random(2028)
-    # Pit building area: around X in [-70, 70], Z in [-70, -55] (from pit_building AABB)
+    # Pit building AABB; containers go on the far side of it, away from the track
     pit_min_x, pit_max_x = PIT_AABB["min"][0], PIT_AABB["max"][0]
-    pit_min_z, pit_max_z = PIT_AABB["min"][2], PIT_AABB["max"][2]
-    # Containers along pit lane behind building
+    pit_max_z = PIT_AABB["max"][2]
+    # Containers behind the pit building (track is on the other side of the pit)
     for i in range(12):
         x = pit_min_x - 15 + i * 12 + rng.uniform(-1, 1)
-        z = pit_min_z - 8 - rng.uniform(0, 10)
+        z = pit_max_z + 4 + rng.uniform(0, 6)
         # Container: 12m x 2.4m x 2.6m (standard 40ft)
         w, d, h = 12.0, 2.4, 2.6
         if rng.random() < 0.3:
@@ -482,10 +507,10 @@ def build_containers():
             add_box(verts, faces, (x, h * 1.5, z), (w, d, h))
         else:
             add_box(verts, faces, (x, h / 2, z), (w, d, h))
-    # Service buildings near pit entry/exit
+    # Service buildings behind the pit building
     for _ in range(4):
         x = rng.uniform(pit_min_x - 30, pit_max_x + 30)
-        z = rng.uniform(pit_min_z - 25, pit_min_z - 5)
+        z = pit_max_z + 5 + rng.uniform(0, 8)
         bw = rng.uniform(8, 15)
         bd = rng.uniform(6, 10)
         bh = rng.uniform(4, 7)
@@ -498,19 +523,18 @@ def build_containers():
 
 
 def build_tower():
-    """Control tower / grandstand structure near start/finish."""
+    """Control tower in the infield, clear of the racing line."""
     verts, faces = [], []
     rng = random.Random(2029)
-    # Tower near start bridge (X ~ 0, Z ~ -40 to -50)
-    tx, tz = 0.0, -48.0
+    tx, tz = 0.0, -30.0
     # Main tower shaft
     shaft_w, shaft_d, shaft_h = 6.0, 6.0, 25.0
-    add_box(verts, faces, (tx, shaft_h / 2, tz), (shaft_w, shaft_d, shaft_h))
+    add_box(verts, faces, (tx, shaft_h / 2, tz), (shaft_w, shaft_h, shaft_d))
     # Observation deck
     deck_w, deck_d, deck_h = 10.0, 10.0, 3.0
-    add_box(verts, faces, (tx, shaft_h + deck_h / 2, tz), (deck_w, deck_d, deck_h))
+    add_box(verts, faces, (tx, shaft_h + deck_h / 2, tz), (deck_w, deck_h, deck_d))
     # Roof
-    add_pyramid(verts, faces, (tx, shaft_h + deck_h + 1.5, tz), (deck_w * 1.2, deck_d * 1.2), 3.0)
+    add_box(verts, faces, (tx, shaft_h + deck_h + 1.5, tz), (deck_w * 1.1, 3.0, deck_d * 1.1))
     # Antennas
     for _ in range(3):
         ax = tx + rng.uniform(-2, 2)
