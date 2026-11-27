@@ -26,10 +26,11 @@
 #include <limits>
 #include <memory>
 #include <random>
-#include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
+#include "json.hpp"
+using json = nlohmann::json;
 
 const int MAX_POINT_LIGHTS = 6;
 const int SHADOW_SIZE = 2048;
@@ -41,8 +42,12 @@ const float CAR_COLLISION_RADIUS = 1.1f;
 const float DRIVE_MAX_SPEED = 55.0f;
 const float DRIVE_REVERSE_SPEED = 8.0f;
 const float DRIVE_ACCEL = 14.0f;
+const float DRIVE_REVERSE_ACCEL = 12.0f;
 const float DRIVE_BRAKE = 26.0f;
 const float DRIVE_DRAG = 4.0f;
+const float DRIVE_HANDBRAKE_DRAG = 12.0f;
+const float REVERSE_ENGAGE_DELAY = 0.2f;
+const float FIXED_DT = 1.0f / 120.0f;
 
 const glm::vec3 SCENE_MIN(-230.0f, 0.0f, -150.0f);
 const glm::vec3 SCENE_MAX(240.0f, 120.0f, 90.0f);
@@ -121,13 +126,25 @@ GLint skyboxSamplerLoc;
 
 const int CAR_COUNT = 4;
 
+struct CarSnapshot {
+    glm::vec3 position{0.0f};
+    float yaw = 0.0f;
+    float roll = 0.0f;
+    float pitch = 0.0f;
+    float steerAngle = 0.0f;
+    float wheelSpin = 0.0f;
+};
+
 struct CarState {
     glm::mat4 pose{1.0f};
+    glm::mat4 renderPose{1.0f};
     glm::mat4 bodyTransform{1.0f};
     std::array<glm::mat4, 4> wheelTransforms{};
     glm::vec3 accentColor{1.0f};
+    glm::vec3 velocity{0.0f};
     float accentMix = 0.0f;
     float laneOffset = 0.0f;
+    float laneNudge = 0.0f;
     float speed = CAR_SPEED;
     float cruiseSpeed = CAR_SPEED;
     float distance = 0.0f;
@@ -135,8 +152,12 @@ struct CarState {
     float wheelSpin = 0.0f;
     float steerAngle = 0.0f;
     float roll = 0.0f;
+    float pitch = 0.0f;
     float scale = 1.0f;
+    float reverseHoldTime = 0.0f;
+    bool reverseArmed = false;
     bool manual = false;
+    CarSnapshot prev;
 };
 
 struct CarSetup {
@@ -395,15 +416,6 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
     }
 }
 
-bool parseVec3(const std::string& text, const std::string& key, glm::vec3& out) {
-    std::regex pattern("\"" + key + "\"\\s*:\\s*\\[\\s*([-+0-9.eE]+)\\s*,\\s*([-+0-9.eE]+)\\s*,\\s*([-+0-9.eE]+)\\s*\\]");
-    std::smatch match;
-    if (!std::regex_search(text, match, pattern)) return false;
-    out = glm::vec3(std::stof(match[1]), std::stof(match[2]), std::stof(match[3]));
-    return true;
-}
-
-// shortcut: regex parsing for the fixed scene_coords.json layout, swap for a JSON library if the schema grows
 void loadSceneCoords() {
     std::ifstream file("models/f1_circuit/scene_coords.json");
     if (!file) {
@@ -411,72 +423,64 @@ void loadSceneCoords() {
         return;
     }
 
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    std::string text = buffer.str();
+    try {
+        json j;
+        file >> j;
 
-    parseVec3(text, "car_start_gl", coords.carStart);
-    parseVec3(text, "car_forward_gl", coords.carForward);
-    parseVec3(text, "wheel_axle_gl", coords.wheelAxle);
+        auto get_vec3 = [](const json& arr) -> glm::vec3 {
+            return glm::vec3(arr.at(0).get<float>(), arr.at(1).get<float>(), arr.at(2).get<float>());
+        };
 
-    const char* wheelNames[4] = {"wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"};
-    for (int i = 0; i < 4; ++i) {
-        parseVec3(text, wheelNames[i], coords.wheelCenters[i]);
-    }
+        if (j.contains("car_start_gl")) coords.carStart = get_vec3(j["car_start_gl"]);
+        if (j.contains("car_forward_gl")) coords.carForward = get_vec3(j["car_forward_gl"]);
+        if (j.contains("wheel_axle_gl")) coords.wheelAxle = get_vec3(j["wheel_axle_gl"]);
 
-    size_t begin = text.find("\"light_heads_gl\"");
-    size_t end = text.find("\"wheel_centers_gl\"", begin);
-    if (begin != std::string::npos) {
-        std::string section = text.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
-        std::regex triplet("\\[\\s*([-+0-9.eE]+)\\s*,\\s*([-+0-9.eE]+)\\s*,\\s*([-+0-9.eE]+)\\s*\\]");
-        int index = 0;
-        for (std::sregex_iterator it(section.begin(), section.end(), triplet), last; it != last && index < MAX_POINT_LIGHTS; ++it, ++index) {
-            coords.lightHeads[index] = glm::vec3(std::stof((*it)[1]), std::stof((*it)[2]), std::stof((*it)[3]));
+        const char* wheelNames[4] = {"wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"};
+        if (j.contains("wheel_centers_gl")) {
+            for (int i = 0; i < 4; ++i) {
+                coords.wheelCenters[i] = get_vec3(j["wheel_centers_gl"].at(wheelNames[i]));
+            }
         }
-    }
 
-    begin = text.find("\"waypoints_gl\"");
-    end = text.find("\"aabb\"", begin);
-    if (begin != std::string::npos) {
-        std::string section = text.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
-        std::regex triplet("\\[\\s*([-+0-9.eE]+)\\s*,\\s*([-+0-9.eE]+)\\s*,\\s*([-+0-9.eE]+)\\s*\\]");
-        for (std::sregex_iterator it(section.begin(), section.end(), triplet), last; it != last; ++it) {
-            coords.waypoints.emplace_back(std::stof((*it)[1]), std::stof((*it)[2]), std::stof((*it)[3]));
+        if (j.contains("light_heads_gl")) {
+            int index = 0;
+            for (const auto& head : j["light_heads_gl"]) {
+                if (index >= MAX_POINT_LIGHTS) break;
+                coords.lightHeads[index++] = get_vec3(head);
+            }
         }
-    }
 
-    std::regex triplet("\\[\\s*([-+0-9.eE]+)\\s*,\\s*([-+0-9.eE]+)\\s*,\\s*([-+0-9.eE]+)\\s*\\]");
-    size_t barrierBegin = text.find("\"barrier_segments\"");
-    size_t barrierEnd = text.find("\"pit_building\"", barrierBegin);
-    if (barrierBegin != std::string::npos && barrierEnd != std::string::npos) {
-        std::string section = text.substr(barrierBegin, barrierEnd - barrierBegin);
-        std::sregex_iterator it(section.begin(), section.end(), triplet), last;
-        while (it != last) {
-            Aabb box;
-            box.min = glm::vec3(std::stof((*it)[1]), std::stof((*it)[2]), std::stof((*it)[3]));
-            ++it;
-            if (it == last) break;
-            box.max = glm::vec3(std::stof((*it)[1]), std::stof((*it)[2]), std::stof((*it)[3]));
-            ++it;
-            colliders.push_back(box);
+        if (j.contains("waypoints_gl")) {
+            for (const auto& wp : j["waypoints_gl"]) {
+                coords.waypoints.push_back(get_vec3(wp));
+            }
         }
-    }
 
-    const char* colliderNames[5] = {"pit_building", "grandstand", "crowd", "containers", "tower"};
-    for (const char* name : colliderNames) {
-        size_t colliderBegin = text.find("\"" + std::string(name) + "\"");
-        if (colliderBegin == std::string::npos) continue;
-        size_t colliderEnd = text.find('}', text.find("\"max\"", colliderBegin));
-        if (colliderEnd == std::string::npos) continue;
-        std::string section = text.substr(colliderBegin, colliderEnd - colliderBegin + 1);
-        std::sregex_iterator it(section.begin(), section.end(), triplet), last;
-        if (it == last) continue;
-        Aabb box;
-        box.min = glm::vec3(std::stof((*it)[1]), std::stof((*it)[2]), std::stof((*it)[3]));
-        ++it;
-        if (it == last) continue;
-        box.max = glm::vec3(std::stof((*it)[1]), std::stof((*it)[2]), std::stof((*it)[3]));
-        colliders.push_back(box);
+        if (j.contains("aabb")) {
+            auto parse_aabb = [&](const json& box) -> Aabb {
+                Aabb b;
+                b.min = get_vec3(box.at("min"));
+                b.max = get_vec3(box.at("max"));
+                return b;
+            };
+
+            if (j["aabb"].contains("barrier_segments")) {
+                for (const auto& seg : j["aabb"]["barrier_segments"]) {
+                    colliders.push_back(parse_aabb(seg));
+                }
+            }
+
+            // Exclude pine_forest: its single AABB wraps the entire circuit around both sides of the track
+            const char* colliderNames[5] = {"pit_building", "grandstand", "crowd", "containers", "tower"};
+            for (const char* name : colliderNames) {
+                if (j["aabb"].contains(name)) {
+                    colliders.push_back(parse_aabb(j["aabb"][name]));
+                }
+            }
+        }
+    } catch (const json::exception& e) {
+        std::cerr << "JSON parse error: " << e.what() << std::endl;
+        return;
     }
 }
 
@@ -549,32 +553,66 @@ float wrapAngle(float angle) {
     return angle;
 }
 
-glm::vec3 lanePoint(float distance, float laneOffset) {
+glm::vec3 lanePoint(float distance, float laneOffset, glm::vec3* outForward = nullptr) {
     glm::vec3 tangent;
     glm::vec3 position = samplePath(distance, tangent);
-    float yaw = std::atan2(-tangent.z, tangent.x);
-    return position + glm::vec3(std::sin(yaw), 0.0f, std::cos(yaw)) * laneOffset;
+    glm::vec3 forward = glm::normalize(glm::vec3(tangent.x, 0.0f, tangent.z));
+    if (outForward) *outForward = forward;
+    return position + glm::vec3(-forward.z, 0.0f, forward.x) * laneOffset;
 }
 
-glm::vec3 laneForward(float distance, float laneOffset) {
-    glm::vec3 a = lanePoint(distance - 0.5f, laneOffset);
-    glm::vec3 b = lanePoint(distance + 0.5f, laneOffset);
-    return glm::normalize(glm::vec3(b.x - a.x, 0.0f, b.z - a.z));
-}
-
-void updateCarTransforms(CarState& state) {
+void updateCarTransforms(CarState& state, const glm::mat4& pose, float steerAngle, float wheelSpin) {
     glm::mat4 carScale = glm::scale(glm::mat4(1.0f), glm::vec3(state.scale));
-    state.bodyTransform = state.pose * carScale;
+    state.bodyTransform = pose * carScale;
 
     for (int i = 0; i < 4; ++i) {
         glm::mat4 steer = i < 2
-            ? glm::rotate(glm::mat4(1.0f), state.steerAngle, glm::vec3(0.0f, 1.0f, 0.0f))
+            ? glm::rotate(glm::mat4(1.0f), steerAngle, glm::vec3(0.0f, 1.0f, 0.0f))
             : glm::mat4(1.0f);
-        state.wheelTransforms[i] = state.pose * carScale
+        state.wheelTransforms[i] = pose * carScale
             * glm::translate(glm::mat4(1.0f), coords.wheelCenters[i])
             * steer
-            * glm::rotate(glm::mat4(1.0f), state.wheelSpin, coords.wheelAxle);
+            * glm::rotate(glm::mat4(1.0f), wheelSpin, coords.wheelAxle);
     }
+}
+
+void updateCarTransforms(CarState& state) {
+    updateCarTransforms(state, state.pose, state.steerAngle, state.wheelSpin);
+}
+
+CarSnapshot captureCarSnapshot(const CarState& state) {
+    return {glm::vec3(state.pose[3]), state.yaw, state.roll, state.pitch, state.steerAngle, state.wheelSpin};
+}
+
+void syncCarRenderState(CarState& state) {
+    state.prev = captureCarSnapshot(state);
+    state.renderPose = state.pose;
+    updateCarTransforms(state);
+}
+
+void snapshotCars() {
+    for (CarState& state : cars) {
+        state.prev = captureCarSnapshot(state);
+    }
+}
+
+glm::mat4 buildCarPose(const glm::vec3& pos, float yaw, float roll, float pitch) {
+    return glm::translate(glm::mat4(1.0f), pos)
+         * glm::rotate(glm::mat4(1.0f), yaw, glm::vec3(0.0f, 1.0f, 0.0f))
+         * glm::rotate(glm::mat4(1.0f), roll, glm::vec3(1.0f, 0.0f, 0.0f))
+         * glm::rotate(glm::mat4(1.0f), pitch, glm::vec3(0.0f, 0.0f, 1.0f));
+}
+
+void interpolateCarRenderState(CarState& state, float alpha) {
+    glm::vec3 pos = glm::mix(state.prev.position, glm::vec3(state.pose[3]), alpha);
+    float yaw = state.prev.yaw + wrapAngle(state.yaw - state.prev.yaw) * alpha;
+    float roll = glm::mix(state.prev.roll, state.roll, alpha);
+    float pitch = glm::mix(state.prev.pitch, state.pitch, alpha);
+    float steer = glm::mix(state.prev.steerAngle, state.steerAngle, alpha);
+    float spin = state.prev.wheelSpin + wrapAngle(state.wheelSpin - state.prev.wheelSpin) * alpha;
+
+    state.renderPose = buildCarPose(pos, yaw, roll, pitch);
+    updateCarTransforms(state, state.renderPose, steer, spin);
 }
 
 void updateCars(float dt) {
@@ -586,17 +624,21 @@ void updateCars(float dt) {
         if (state.manual) continue;
 
         if (carsMoving) {
+            state.speed += (state.cruiseSpeed - state.speed) * (1.0f - std::exp(-1.5f * dt));
+            state.laneNudge *= std::exp(-1.4f * dt);
             float travelled = state.speed * dt;
             state.distance = std::fmod(state.distance + travelled, lapLength);
             state.wheelSpin = std::fmod(state.wheelSpin - travelled / WHEEL_RADIUS, 2.0f * 3.14159265f);
         }
 
-        glm::vec3 position = lanePoint(state.distance, state.laneOffset);
-        glm::vec3 forward = laneForward(state.distance, state.laneOffset);
+        float effectiveLane = glm::clamp(state.laneOffset + state.laneNudge, -5.5f, 5.5f);
+        glm::vec3 forward;
+        glm::vec3 position = lanePoint(state.distance, effectiveLane, &forward);
         float heading = std::atan2(-forward.z, forward.x);
 
         const float lookahead = 3.0f * state.scale;
-        glm::vec3 aheadForward = laneForward(state.distance + lookahead, state.laneOffset);
+        glm::vec3 aheadForward;
+        lanePoint(state.distance + lookahead, effectiveLane, &aheadForward);
         float yawDelta = wrapAngle(std::atan2(-aheadForward.z, aheadForward.x) - heading);
         float curvature = yawDelta / lookahead;
 
@@ -606,10 +648,10 @@ void updateCars(float dt) {
         float responseDt = carsMoving ? dt : 0.0f;
         state.steerAngle += (steerTarget - state.steerAngle) * (1.0f - std::exp(-10.0f * responseDt));
         state.roll += (rollTarget - state.roll) * (1.0f - std::exp(-6.0f * responseDt));
+        state.pitch = 0.0f;
 
-        state.pose = glm::translate(glm::mat4(1.0f), position)
-                   * glm::rotate(glm::mat4(1.0f), heading, glm::vec3(0.0f, 1.0f, 0.0f))
-                   * glm::rotate(glm::mat4(1.0f), state.roll, glm::vec3(1.0f, 0.0f, 0.0f));
+        state.yaw = heading;
+        state.pose = buildCarPose(position, heading, state.roll, 0.0f);
         updateCarTransforms(state);
     }
 }
@@ -629,95 +671,229 @@ float nearestSplineDistance(const glm::vec3& position) {
     return bestDistance;
 }
 
-bool pointBlocked(const glm::vec3& position, float radius) {
-    if (position.x < SCENE_MIN.x + radius || position.x > SCENE_MAX.x - radius ||
-        position.z < SCENE_MIN.z + radius || position.z > SCENE_MAX.z - radius) {
-        return true;
-    }
+glm::vec3 resolveStaticCollisions(const CarState& state, glm::vec3& position, const glm::vec3& forward) {
+    const float radius = CAR_COLLISION_RADIUS * state.scale;
+    glm::vec3 totalNormal(0.0f);
 
-    for (const Aabb& box : colliders) {
-        if (position.x > box.min.x - radius && position.x < box.max.x + radius &&
-            position.z > box.min.z - radius && position.z < box.max.z + radius) {
-            return true;
-        }
-    }
-    return false;
-}
+    for (int iter = 0; iter < 2; ++iter) {
+        for (float offset : {-1.3f, 0.0f, 1.3f}) {
+            glm::vec3 center = position + forward * (offset * state.scale);
 
-bool carBlocked(const glm::vec3& position, const CarState* self) {
-    glm::vec3 forward(1.0f, 0.0f, 0.0f);
-    if (self) forward = glm::vec3(std::cos(self->yaw), 0.0f, -std::sin(self->yaw));
+            if (center.x < SCENE_MIN.x + radius) {
+                float pen = (SCENE_MIN.x + radius) - center.x;
+                position.x += pen;
+                totalNormal += glm::vec3(1.0f, 0.0f, 0.0f) * pen;
+                center.x += pen;
+            } else if (center.x > SCENE_MAX.x - radius) {
+                float pen = center.x - (SCENE_MAX.x - radius);
+                position.x -= pen;
+                totalNormal += glm::vec3(-1.0f, 0.0f, 0.0f) * pen;
+                center.x -= pen;
+            }
+            if (center.z < SCENE_MIN.z + radius) {
+                float pen = (SCENE_MIN.z + radius) - center.z;
+                position.z += pen;
+                totalNormal += glm::vec3(0.0f, 0.0f, 1.0f) * pen;
+                center.z += pen;
+            } else if (center.z > SCENE_MAX.z - radius) {
+                float pen = center.z - (SCENE_MAX.z - radius);
+                position.z -= pen;
+                totalNormal += glm::vec3(0.0f, 0.0f, -1.0f) * pen;
+                center.z -= pen;
+            }
 
-    for (float offset : {-1.3f, 0.0f, 1.3f}) {
-        if (pointBlocked(position + forward * offset, CAR_COLLISION_RADIUS)) {
-            return true;
-        }
-    }
+            for (const Aabb& box : colliders) {
+                float closestX = std::clamp(center.x, box.min.x, box.max.x);
+                float closestZ = std::clamp(center.z, box.min.z, box.max.z);
+                float dx = center.x - closestX;
+                float dz = center.z - closestZ;
+                float distSq = dx * dx + dz * dz;
+                if (distSq >= radius * radius) continue;
 
-    if (self) {
-        glm::vec3 right(std::sin(self->yaw), 0.0f, std::cos(self->yaw));
-        for (const CarState& other : cars) {
-            if (&other == self) continue;
-            glm::vec3 delta = glm::vec3(other.pose[3]) - position;
-            if (std::abs(glm::dot(delta, forward)) < 4.2f && std::abs(glm::dot(delta, right)) < 1.5f) {
-                return true;
+                glm::vec3 normal(0.0f);
+                float pen = 0.0f;
+                if (distSq > 1e-8f) {
+                    float dist = std::sqrt(distSq);
+                    normal = glm::vec3(dx / dist, 0.0f, dz / dist);
+                    pen = radius - dist;
+                } else {
+                    float left = center.x - box.min.x;
+                    float rightDist = box.max.x - center.x;
+                    float back = center.z - box.min.z;
+                    float front = box.max.z - center.z;
+                    float minSide = std::min(std::min(left, rightDist), std::min(back, front));
+                    if (minSide == left) normal = glm::vec3(-1.0f, 0.0f, 0.0f);
+                    else if (minSide == rightDist) normal = glm::vec3(1.0f, 0.0f, 0.0f);
+                    else if (minSide == back) normal = glm::vec3(0.0f, 0.0f, -1.0f);
+                    else normal = glm::vec3(0.0f, 0.0f, 1.0f);
+                    pen = radius + minSide;
+                }
+                position += normal * pen;
+                center += normal * pen;
+                totalNormal += normal * pen;
             }
         }
     }
-    return false;
+    return totalNormal;
+}
+
+void resolveCarCollisions(CarState& state, glm::vec3& position, const glm::vec3& forward, float dt) {
+    const float selfRadius = 0.95f * state.scale;
+
+    for (CarState& other : cars) {
+        if (&other == &state) continue;
+
+        glm::vec3 otherPos(other.pose[3]);
+        glm::vec3 otherForward(std::cos(other.yaw), 0.0f, -std::sin(other.yaw));
+        glm::vec3 otherRight(std::sin(other.yaw), 0.0f, std::cos(other.yaw));
+        float otherRadius = 0.95f * other.scale;
+        float combinedRadius = selfRadius + otherRadius;
+
+        float bestPen = 0.0f;
+        glm::vec3 bestNormal(0.0f);
+        for (float sOff : {-1.3f, 0.0f, 1.3f}) {
+            glm::vec3 selfPt = position + forward * (sOff * state.scale);
+            for (float oOff : {-1.3f, 0.0f, 1.3f}) {
+                glm::vec3 otherPt = otherPos + otherForward * (oOff * other.scale);
+                glm::vec3 delta = selfPt - otherPt;
+                delta.y = 0.0f;
+                float distSq = glm::dot(delta, delta);
+                if (distSq < combinedRadius * combinedRadius) {
+                    float dist = std::sqrt(std::max(distSq, 1e-8f));
+                    float pen = combinedRadius - dist;
+                    if (pen > bestPen) {
+                        bestPen = pen;
+                        bestNormal = distSq > 1e-8f ? delta / dist : glm::normalize(position - otherPos + glm::vec3(0.001f, 0.0f, 0.0f));
+                    }
+                }
+            }
+        }
+
+        if (bestPen <= 0.0f) continue;
+
+        position += bestNormal * (bestPen * 0.7f);
+        float pushSide = glm::dot(-bestNormal, otherRight);
+        other.laneNudge = glm::clamp(other.laneNudge + pushSide * bestPen * 0.45f, -3.5f, 3.5f);
+
+        glm::vec3 otherVel = carsMoving ? (otherForward * other.speed) : glm::vec3(0.0f);
+        glm::vec3 relVel = state.velocity - otherVel;
+        float relVn = glm::dot(relVel, bestNormal);
+        if (relVn < 0.0f) {
+            state.velocity -= bestNormal * (relVn * 1.25f);
+            state.velocity *= std::exp(-2.0f * dt);
+            other.speed = std::max(4.0f, other.speed - std::min(14.0f, -relVn * 0.55f));
+            other.laneNudge = glm::clamp(other.laneNudge + pushSide * std::clamp(-relVn * 0.08f, 0.15f, 1.6f), -3.5f, 3.5f);
+        }
+    }
 }
 
 void updateManualCar(CarState& state, float dt) {
     if (!carsMoving) return;
 
-    float throttle = (pressedKeys[GLFW_KEY_W] ? 1.0f : 0.0f) - (pressedKeys[GLFW_KEY_S] ? 1.0f : 0.0f);
+    bool wDown = pressedKeys[GLFW_KEY_W];
+    bool sDown = pressedKeys[GLFW_KEY_S];
+    bool handbrake = pressedKeys[GLFW_KEY_LEFT_SHIFT] || pressedKeys[GLFW_KEY_RIGHT_SHIFT];
     float steerInput = (pressedKeys[GLFW_KEY_A] ? 1.0f : 0.0f) - (pressedKeys[GLFW_KEY_D] ? 1.0f : 0.0f);
 
-    if (throttle > 0.0f) {
-        state.speed += DRIVE_ACCEL * dt;
-    } else if (throttle < 0.0f) {
-        state.speed -= DRIVE_BRAKE * dt;
+    glm::vec3 oldForward(std::cos(state.yaw), 0.0f, -std::sin(state.yaw));
+    glm::vec3 oldRight(std::sin(state.yaw), 0.0f, std::cos(state.yaw));
+    float prevForwardSpeed = glm::dot(state.velocity, oldForward);
+    float forwardSpeed = prevForwardSpeed;
+    float lateralSpeed = glm::dot(state.velocity, oldRight);
+
+    if (wDown && !sDown) {
+        forwardSpeed += (forwardSpeed < 0.0f ? DRIVE_BRAKE : DRIVE_ACCEL) * dt;
+        state.reverseArmed = false;
+        state.reverseHoldTime = 0.0f;
+    } else if (sDown && !wDown) {
+        if (forwardSpeed > 0.3f) {
+            forwardSpeed = std::max(0.0f, forwardSpeed - DRIVE_BRAKE * dt);
+            state.reverseArmed = false;
+            state.reverseHoldTime = 0.0f;
+        } else if (!state.reverseArmed) {
+            forwardSpeed = 0.0f;
+            state.reverseHoldTime += dt;
+            if (state.reverseHoldTime >= REVERSE_ENGAGE_DELAY) {
+                state.reverseArmed = true;
+            }
+        } else {
+            forwardSpeed -= DRIVE_REVERSE_ACCEL * dt;
+        }
     } else {
         float drag = DRIVE_DRAG * dt;
-        state.speed = std::abs(state.speed) <= drag ? 0.0f : state.speed - std::copysign(drag, state.speed);
-    }
-    state.speed = std::clamp(state.speed, -DRIVE_REVERSE_SPEED, DRIVE_MAX_SPEED);
-
-    float maxSteer = 0.5f / (1.0f + 0.05f * std::abs(state.speed));
-    state.steerAngle += (steerInput * maxSteer - state.steerAngle) * (1.0f - std::exp(-8.0f * dt));
-
-    float wheelbase = std::max(0.1f, std::abs(coords.wheelCenters[0].x - coords.wheelCenters[2].x));
-    float yawRate = state.speed / wheelbase * std::tan(state.steerAngle);
-    state.yaw += yawRate * dt;
-
-    float rollTarget = glm::clamp(yawRate * state.speed * 0.0006f, -0.05f, 0.05f);
-    state.roll += (rollTarget - state.roll) * (1.0f - std::exp(-6.0f * dt));
-
-    glm::vec3 forward(std::cos(state.yaw), 0.0f, -std::sin(state.yaw));
-    glm::vec3 position(state.pose[3]);
-    glm::vec3 target = position + forward * (state.speed * dt);
-
-    if (carBlocked(target, &state)) {
-        glm::vec3 slideX(target.x, position.y, position.z);
-        glm::vec3 slideZ(position.x, position.y, target.z);
-        if (!carBlocked(slideX, &state)) {
-            target = slideX;
-        } else if (!carBlocked(slideZ, &state)) {
-            target = slideZ;
+        forwardSpeed = std::abs(forwardSpeed) <= drag ? 0.0f : forwardSpeed - std::copysign(drag, forwardSpeed);
+        if (std::abs(forwardSpeed) <= 0.3f) {
+            state.reverseArmed = true;
+            state.reverseHoldTime = 0.0f;
         } else {
-            target = position;
-            state.speed = 0.0f;
+            state.reverseArmed = false;
+            state.reverseHoldTime = 0.0f;
         }
     }
 
+    if (handbrake) {
+        float hbDrag = DRIVE_HANDBRAKE_DRAG * dt;
+        forwardSpeed = std::abs(forwardSpeed) <= hbDrag ? 0.0f : forwardSpeed - std::copysign(hbDrag, forwardSpeed);
+    }
+
+    forwardSpeed = std::clamp(forwardSpeed, -DRIVE_REVERSE_SPEED, DRIVE_MAX_SPEED);
+    state.velocity = oldForward * forwardSpeed + oldRight * lateralSpeed;
+
+    float speedMag = glm::length(glm::vec2(state.velocity.x, state.velocity.z));
+    float maxSteer = 0.52f / (1.0f + 0.035f * speedMag);
+    state.steerAngle += (steerInput * maxSteer - state.steerAngle) * (1.0f - std::exp(-9.0f * dt));
+
+    float wheelbase = std::max(0.1f, std::abs(coords.wheelCenters[0].x - coords.wheelCenters[2].x));
+    float yawRate = (forwardSpeed / wheelbase) * std::tan(state.steerAngle);
+    if (handbrake && forwardSpeed > 2.0f) {
+        yawRate *= 1.45f;
+    }
+    state.yaw += yawRate * dt;
+
+    glm::vec3 forward(std::cos(state.yaw), 0.0f, -std::sin(state.yaw));
+    glm::vec3 right(std::sin(state.yaw), 0.0f, std::cos(state.yaw));
+    forwardSpeed = glm::dot(state.velocity, forward);
+    lateralSpeed = glm::dot(state.velocity, right);
+
+    float grip = handbrake
+        ? 1.8f
+        : glm::mix(9.5f, 4.8f, glm::clamp(speedMag / DRIVE_MAX_SPEED, 0.0f, 1.0f));
+    lateralSpeed *= std::exp(-grip * dt);
+    if (std::abs(lateralSpeed) > 2.0f) {
+        float scrub = 0.18f * std::abs(lateralSpeed) * dt;
+        forwardSpeed = std::abs(forwardSpeed) <= scrub ? 0.0f : forwardSpeed - std::copysign(scrub, forwardSpeed);
+    }
+
+    state.velocity = forward * forwardSpeed + right * lateralSpeed;
+    state.speed = forwardSpeed;
+
+    float longAccel = (forwardSpeed - prevForwardSpeed) / dt;
+    float rollTarget = glm::clamp(yawRate * forwardSpeed * 0.00065f, -0.055f, 0.055f);
+    float pitchTarget = glm::clamp(longAccel * 0.0018f, -0.045f, 0.045f);
+    state.roll += (rollTarget - state.roll) * (1.0f - std::exp(-6.0f * dt));
+    state.pitch += (pitchTarget - state.pitch) * (1.0f - std::exp(-8.0f * dt));
+
+    glm::vec3 position(state.pose[3]);
+    glm::vec3 target = position + state.velocity * dt;
+
+    resolveCarCollisions(state, target, forward, dt);
+    glm::vec3 wallNormal = resolveStaticCollisions(state, target, forward);
+    if (glm::length(wallNormal) > 1e-5f) {
+        glm::vec3 n = glm::normalize(wallNormal);
+        float vn = glm::dot(state.velocity, n);
+        if (vn < 0.0f) {
+            float restitution = (-vn > 10.0f) ? 0.22f : 0.0f;
+            state.velocity -= n * ((1.0f + restitution) * vn);
+            float scrapeScale = std::max(0.85f, 1.0f - (-vn) * 0.01f) * std::exp(-1.5f * dt);
+            state.velocity *= scrapeScale;
+        }
+    }
+
+    state.speed = glm::dot(state.velocity, forward);
     float travelled = glm::dot(target - position, forward);
     state.wheelSpin = std::fmod(state.wheelSpin - travelled / WHEEL_RADIUS, 2.0f * 3.14159265f);
 
-
-
-    state.pose = glm::translate(glm::mat4(1.0f), target)
-               * glm::rotate(glm::mat4(1.0f), state.yaw, glm::vec3(0.0f, 1.0f, 0.0f))
-               * glm::rotate(glm::mat4(1.0f), state.roll, glm::vec3(1.0f, 0.0f, 0.0f));
+    state.pose = buildCarPose(target, state.yaw, state.roll, state.pitch);
     updateCarTransforms(state);
 }
 
@@ -730,8 +906,14 @@ void enterDriveMode() {
     state.manual = true;
     state.speed = state.cruiseSpeed;
     state.yaw = std::atan2(-state.pose[0][2], state.pose[0][0]);
+    glm::vec3 forward(std::cos(state.yaw), 0.0f, -std::sin(state.yaw));
+    state.velocity = forward * state.speed;
     state.steerAngle = 0.0f;
     state.roll = 0.0f;
+    state.pitch = 0.0f;
+    state.reverseHoldTime = 0.0f;
+    state.reverseArmed = false;
+    syncCarRenderState(state);
     snapChaseCamera();
 }
 
@@ -739,9 +921,15 @@ void exitDriveMode() {
     CarState& state = cars[focusedCar];
     state.manual = false;
     state.speed = state.cruiseSpeed;
+    state.laneNudge = 0.0f;
+    state.velocity = glm::vec3(0.0f);
     state.distance = nearestSplineDistance(state.pose[3]);
     state.steerAngle = 0.0f;
     state.roll = 0.0f;
+    state.pitch = 0.0f;
+    state.reverseHoldTime = 0.0f;
+    state.reverseArmed = false;
+    syncCarRenderState(state);
     driveMode = false;
     chaseCamera = false;
 }
@@ -751,23 +939,32 @@ void resetFocusedCar() {
     float distance = nearestSplineDistance(state.pose[3]);
     float lane = state.manual ? 0.0f : state.laneOffset;
 
-    glm::vec3 position = lanePoint(distance, lane);
-    glm::vec3 forward = laneForward(distance, lane);
+    glm::vec3 forward;
+    glm::vec3 position = lanePoint(distance, lane, &forward);
     state.distance = distance;
     state.yaw = std::atan2(-forward.z, forward.x);
     state.speed = state.manual ? 0.0f : state.cruiseSpeed;
+    state.laneNudge = 0.0f;
+    state.velocity = glm::vec3(0.0f);
     state.steerAngle = 0.0f;
     state.roll = 0.0f;
-    state.pose = glm::translate(glm::mat4(1.0f), position)
-               * glm::rotate(glm::mat4(1.0f), state.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
-    updateCarTransforms(state);
+    state.pitch = 0.0f;
+    state.reverseHoldTime = 0.0f;
+    state.reverseArmed = false;
+    state.pose = buildCarPose(position, state.yaw, 0.0f, 0.0f);
+    syncCarRenderState(state);
     if (chaseCamera) snapChaseCamera();
 }
 
 std::unique_ptr<SceneAsset> loadModel(const std::string& name) {
     auto asset = std::make_unique<SceneAsset>();
     asset->name = name;
-    asset->model.LoadModel("models/f1_circuit/" + name + ".obj");
+    try {
+        asset->model.LoadModel("models/f1_circuit/" + name + ".obj");
+    } catch (const std::exception& e) {
+        std::cerr << "Failed to load model " << name << ": " << e.what() << std::endl;
+        throw;
+    }
     return asset;
 }
 
@@ -814,6 +1011,9 @@ void initModels() {
 
     initCars();
     updateCars(0.0f);
+    for (CarState& state : cars) {
+        syncCarRenderState(state);
+    }
 }
 
 void initShadowResources() {
@@ -881,7 +1081,7 @@ void initRain() {
     glGenBuffers(1, &rainVBO);
     glBindVertexArray(rainVAO);
     glBindBuffer(GL_ARRAY_BUFFER, rainVBO);
-    glBufferData(GL_ARRAY_BUFFER, rainVertices.size() * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, rainVertices.size() * sizeof(float), nullptr, GL_STREAM_DRAW);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
     glBindVertexArray(0);
@@ -1027,6 +1227,14 @@ void updateRain(float dt) {
     float time = (float)glfwGetTime();
     glm::vec3 wind(std::sin(time * 0.7f) * 4.0f, 0.0f, std::cos(time * 0.5f) * 2.5f);
 
+    const GLsizeiptr bufferBytes = (GLsizeiptr)(rainVertices.size() * sizeof(float));
+    glBindBuffer(GL_ARRAY_BUFFER, rainVBO);
+    // Orphan previous buffer storage and map directly to avoid an extra CPU copy
+    glBufferData(GL_ARRAY_BUFFER, bufferBytes, nullptr, GL_STREAM_DRAW);
+    float* dst = (float*)glMapBufferRange(GL_ARRAY_BUFFER, 0, bufferBytes,
+                                          GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+    float* out = dst ? dst : rainVertices.data();
+
     for (int i = 0; i < RAIN_COUNT; ++i) {
         glm::vec3& drop = rainDrops[i];
         drop.y -= rainSpeeds[i] * dt;
@@ -1039,15 +1247,19 @@ void updateRain(float dt) {
                              cam.z + (random01(rng) * 2.0f - 1.0f) * 55.0f);
         }
 
-        float* v = &rainVertices[i * 6];
+        float* v = &out[i * 6];
         v[0] = drop.x;        v[1] = drop.y;        v[2] = drop.z;
         v[3] = drop.x - 0.3f + wind.x * 0.2f;
         v[4] = drop.y - 2.4f;
         v[5] = drop.z - 0.1f + wind.z * 0.2f;
     }
 
-    glBindBuffer(GL_ARRAY_BUFFER, rainVBO);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, rainVertices.size() * sizeof(float), rainVertices.data());
+    if (dst) {
+        glUnmapBuffer(GL_ARRAY_BUFFER);
+    } else {
+        glBufferSubData(GL_ARRAY_BUFFER, 0, bufferBytes, rainVertices.data());
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
 void initOpenGLWindow() {
@@ -1128,6 +1340,7 @@ void initUniforms() {
 bool cameraBlocked(const glm::vec3& position) {
     for (const Aabb& box : colliders) {
         if (position.x > box.min.x - CAMERA_RADIUS && position.x < box.max.x + CAMERA_RADIUS &&
+            position.y > box.min.y - CAMERA_RADIUS && position.y < box.max.y + CAMERA_RADIUS &&
             position.z > box.min.z - CAMERA_RADIUS && position.z < box.max.z + CAMERA_RADIUS) {
             return true;
         }
@@ -1165,10 +1378,20 @@ void processMovement(float dt) {
 }
 
 void chaseDesired(const CarState& state, glm::vec3& position, glm::vec3& target) {
-    glm::vec3 forward = glm::normalize(glm::vec3(state.pose[0][0], 0.0f, state.pose[0][2]));
-    glm::vec3 carPosition(state.pose[3]);
-    position = carPosition - forward * (8.0f * state.scale) + glm::vec3(0.0f, 5.5f * state.scale, 0.0f);
-    target = carPosition + forward * (5.0f * state.scale) + glm::vec3(0.0f, 1.0f * state.scale, 0.0f);
+    glm::vec3 heading = glm::normalize(glm::vec3(state.renderPose[0][0], 0.0f, state.renderPose[0][2]));
+    glm::vec3 chaseDir = heading;
+    if (state.manual) {
+        float speed = glm::length(glm::vec2(state.velocity.x, state.velocity.z));
+        float forwardDot = glm::dot(state.velocity, heading);
+        if (speed > 3.0f && forwardDot > 0.0f) {
+            glm::vec3 velDir = glm::normalize(glm::vec3(state.velocity.x, 0.0f, state.velocity.z));
+            float velWeight = 0.45f * glm::clamp((speed - 3.0f) / 15.0f, 0.0f, 1.0f);
+            chaseDir = glm::normalize(glm::mix(heading, velDir, velWeight));
+        }
+    }
+    glm::vec3 carPosition(state.renderPose[3]);
+    position = carPosition - chaseDir * (8.0f * state.scale) + glm::vec3(0.0f, 5.5f * state.scale, 0.0f);
+    target = carPosition + heading * (5.0f * state.scale) + glm::vec3(0.0f, 1.0f * state.scale, 0.0f);
 }
 
 void snapChaseCamera() {
@@ -1218,8 +1441,8 @@ void setLightUniforms() {
     glUniform3fv(pointLightColorLoc, MAX_POINT_LIGHTS, glm::value_ptr(pointColors[0]));
 
     const CarState& focus = cars[focusedCar];
-    glm::vec3 forward = glm::normalize(glm::vec3(focus.pose[0][0], 0.0f, focus.pose[0][2]));
-    glm::vec3 carPosition(focus.pose[3]);
+    glm::vec3 forward = glm::normalize(glm::vec3(focus.renderPose[0][0], 0.0f, focus.renderPose[0][2]));
+    glm::vec3 carPosition(focus.renderPose[3]);
     glm::vec3 spotPosition = carPosition + forward * (3.2f * focus.scale) + glm::vec3(0.0f, 0.8f * focus.scale, 0.0f);
     glm::vec3 spotColor = spotlightsEnabled ? glm::vec3(1.9f, 1.7f, 1.4f) : glm::vec3(0.0f);
 
@@ -1247,12 +1470,9 @@ void renderShadowPass() {
     for (const auto& asset : sceneAssets) {
         drawDepth(asset->model, asset->transform);
     }
-    if (billboardsAsset) drawDepth(billboardsAsset->model, billboardsAsset->transform);
-    if (treesAsset) drawDepth(treesAsset->model, treesAsset->transform);
     if (containersAsset) drawDepth(containersAsset->model, containersAsset->transform);
     if (towerAsset) drawDepth(towerAsset->model, towerAsset->transform);
     if (pineForestAsset) drawDepth(pineForestAsset->model, pineForestAsset->transform);
-    if (crowdAsset) drawDepth(crowdAsset->model, crowdAsset->transform);
     for (const CarState& state : cars) {
         drawDepth(carBody->model, state.bodyTransform);
         for (int i = 0; i < 4; ++i) {
@@ -1261,6 +1481,18 @@ void renderShadowPass() {
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
     glCullFace(GL_BACK);
+
+    // Double-sided objects (billboards, trees, crowd) - render without culling
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(2.0f, 4.0f);
+    if (billboardsAsset) drawDepth(billboardsAsset->model, billboardsAsset->transform);
+    if (treesAsset) drawDepth(treesAsset->model, treesAsset->transform);
+    if (crowdAsset) drawDepth(crowdAsset->model, crowdAsset->transform);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+
     glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1346,38 +1578,52 @@ void cleanup() {
 int main(int argc, const char * argv[]) {
     try {
         initOpenGLWindow();
+        initOpenGLState();
+        initShaders();
+        initModels();
+        initShadowResources();
+        initUniforms();
+        initSkybox();
+        initRain();
+        setWindowCallbacks();
     } catch (const std::exception& e) {
         std::cerr << e.what() << std::endl;
+        cleanup();
         return EXIT_FAILURE;
     }
-
-    initOpenGLState();
-    initShaders();
-    initModels();
-    initShadowResources();
-    initUniforms();
-    initSkybox();
-    initRain();
-    setWindowCallbacks();
 
     glfwSetInputMode(myWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     ignoreMouseUntil = glfwGetTime() + 0.5;
 
-    std::cout << "WASD: move | mouse: look | Shift: boost | Tab: capture/release mouse | Space: pause cars\n"
-              << "C: drive mode (WASD drive) | V: chase camera | R: reset car | B: switch car\n"
+    std::cout << "WASD: move | mouse: look | Shift: boost / handbrake | Tab: capture/release mouse | Space: pause cars\n"
+              << "C: drive mode (WASD drive, Shift handbrake) | V: chase camera | R: reset car | B: switch car\n"
               << "P: camera tour | 1/2/3: solid/wire/points | 4: flat/smooth | Z/X: scale car\n"
               << "K: floodlights | L: car spotlight | F: fog | -/=: fog density | Esc: quit" << std::endl;
 
     glCheckError();
 
+    lastFrameTime = (float)glfwGetTime();
+    float accumulator = 0.0f;
+
     while (!glfwWindowShouldClose(myWindow.getWindow())) {
         float now = (float)glfwGetTime();
         deltaTime = std::min(now - lastFrameTime, 0.1f);
         lastFrameTime = now;
+        accumulator += deltaTime;
 
-        if (driveMode) updateManualCar(cars[focusedCar], deltaTime);
-        updateCars(deltaTime);
-        processMovement(deltaTime);
+        while (accumulator >= FIXED_DT) {
+            snapshotCars();
+            if (driveMode) updateManualCar(cars[focusedCar], FIXED_DT);
+            updateCars(FIXED_DT);
+            processMovement(FIXED_DT);
+            accumulator -= FIXED_DT;
+        }
+
+        float alpha = accumulator / FIXED_DT;
+        for (CarState& state : cars) {
+            interpolateCarRenderState(state, alpha);
+        }
+
         updateCamera(deltaTime);
         renderScene(deltaTime);
 

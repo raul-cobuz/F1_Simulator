@@ -13,7 +13,6 @@ import math
 from pathlib import Path
 
 MAX_VERTS = 25000
-DECIMATE_RATIO = 0.3
 
 def parse_args():
     """Parse arguments after '--' separator."""
@@ -83,12 +82,14 @@ def apply_transforms(obj):
 
 def decimate_if_dense(obj):
     """Apply DECIMATE modifier if vertex count exceeds MAX_VERTS."""
-    if len(obj.data.vertices) > MAX_VERTS:
+    vert_count = len(obj.data.vertices)
+    if vert_count > MAX_VERTS:
+        ratio = min(1.0, MAX_VERTS / vert_count)
         mod = obj.modifiers.new(name="Decimate", type='DECIMATE')
-        mod.ratio = DECIMATE_RATIO
+        mod.ratio = ratio
         bpy.context.view_layer.objects.active = obj
         bpy.ops.object.modifier_apply(modifier=mod.name)
-        print(f"Decimated {obj.name}: {len(obj.data.vertices)} verts (ratio={DECIMATE_RATIO})")
+        print(f"Decimated {obj.name}: {vert_count} -> {int(vert_count * ratio)} verts (ratio={ratio:.3f})")
 
 def triangulate_mesh(obj):
     """Add and apply triangulate modifier."""

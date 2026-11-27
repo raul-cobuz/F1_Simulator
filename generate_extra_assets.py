@@ -37,16 +37,16 @@ GRANDSTAND_AABB = SCENE_COORDS["aabb"]["grandstand"]
 PIT_AABB = SCENE_COORDS["aabb"]["pit_building"]
 
 
-def track_distance(x, z):
-    """Distance from (x, z) to the Catmull-Rom centreline main.cpp drives."""
+def _build_track_samples(samples_per_segment=24):
+    """Precompute Catmull-Rom centreline polyline matching main.cpp."""
     pts = [(w[0], w[2]) for w in WAYPOINTS]
     n = len(pts)
-    best = 1e9
+    samples = []
     for i in range(n):
         p0, p1 = pts[(i - 1) % n], pts[i]
         p2, p3 = pts[(i + 1) % n], pts[(i + 2) % n]
-        for j in range(24):
-            t = j / 24
+        for j in range(samples_per_segment):
+            t = j / samples_per_segment
             t2, t3 = t * t, t * t * t
             a = 0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t
                        + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2
@@ -54,8 +54,19 @@ def track_distance(x, z):
             b = 0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t
                        + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2
                        + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
-            best = min(best, math.hypot(x - a, z - b))
-    return best
+            samples.append((a, b))
+    return samples
+
+
+_TRACK_SAMPLES = _build_track_samples()
+
+
+def track_distance(x, z):
+    """Distance from (x, z) to the precomputed Catmull-Rom centreline."""
+    if not _TRACK_SAMPLES:
+        return 1e9
+    best_sq = min((x - a) * (x - a) + (z - b) * (z - b) for a, b in _TRACK_SAMPLES)
+    return math.sqrt(best_sq)
 
 
 def _png(path, pixel_fn):

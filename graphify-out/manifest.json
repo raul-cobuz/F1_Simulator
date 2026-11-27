@@ -1,0 +1,332 @@
+{
+  "Camera.cpp": {
+    "mtime": 1795515318.758753,
+    "seen": 1795723677.294926,
+    "ast_hash": "a9524e6be59bcce95c55940f43c5aa7e",
+    "semantic_hash": "a9524e6be59bcce95c55940f43c5aa7e"
+  },
+  "Camera.hpp": {
+    "mtime": 1795515318.750528,
+    "seen": 1795723677.294937,
+    "ast_hash": "4787cb878eab7fb753123efd61b5c5ff",
+    "semantic_hash": "4787cb878eab7fb753123efd61b5c5ff"
+  },
+  "Mesh.cpp": {
+    "mtime": 1795512373.5588138,
+    "seen": 1795723677.294942,
+    "ast_hash": "fbdc76da3812205ecf37c35d59db92a0",
+    "semantic_hash": "fbdc76da3812205ecf37c35d59db92a0"
+  },
+  "Mesh.hpp": {
+    "mtime": 1699196498.0,
+    "seen": 1795723677.2949448,
+    "ast_hash": "035172acb7baeeb064c989470453441e",
+    "semantic_hash": "035172acb7baeeb064c989470453441e"
+  },
+  "Model3D.cpp": {
+    "mtime": 1795722078.7746007,
+    "seen": 1795723677.2949471,
+    "ast_hash": "1ebda5016b40215658bee6c94f2d606e",
+    "semantic_hash": "1ebda5016b40215658bee6c94f2d606e"
+  },
+  "Model3D.hpp": {
+    "mtime": 1699088512.0,
+    "seen": 1795723677.2949488,
+    "ast_hash": "fe3b23d92a9f1c52bf67f501c8ab69a3",
+    "semantic_hash": "fe3b23d92a9f1c52bf67f501c8ab69a3"
+  },
+  "Shader.cpp": {
+    "mtime": 1698243692.0,
+    "seen": 1795723677.2949514,
+    "ast_hash": "6da791dfa99a9d3d0ff4c9331e7387fc",
+    "semantic_hash": "6da791dfa99a9d3d0ff4c9331e7387fc"
+  },
+  "Shader.hpp": {
+    "mtime": 1700299564.0,
+    "seen": 1795723677.2949529,
+    "ast_hash": "201c8c6b46e86f21fdd18244ae16c0bf",
+    "semantic_hash": "201c8c6b46e86f21fdd18244ae16c0bf"
+  },
+  "Window.cpp": {
+    "mtime": 1700301396.0,
+    "seen": 1795723677.2949548,
+    "ast_hash": "47a5539eb8d72aebdda5002154e5ee5b",
+    "semantic_hash": "47a5539eb8d72aebdda5002154e5ee5b"
+  },
+  "Window.h": {
+    "mtime": 1700301316.0,
+    "seen": 1795723677.2949564,
+    "ast_hash": "c731d723726b4a75b2e3fa24eebf33ed",
+    "semantic_hash": "c731d723726b4a75b2e3fa24eebf33ed"
+  },
+  "generate_extra_assets.py": {
+    "mtime": 1795703168.2085502,
+    "seen": 1795723677.2949584,
+    "ast_hash": "5829babf8143f909771097b5859f9eb6",
+    "semantic_hash": "5829babf8143f909771097b5859f9eb6"
+  },
+  "generate_f1_scene.py": {
+    "mtime": 1795707857.9898098,
+    "seen": 1795723677.294961,
+    "ast_hash": "4250e03e0db3a556435c863ec229224f",
+    "semantic_hash": "4250e03e0db3a556435c863ec229224f"
+  },
+  "json.hpp": {
+    "mtime": 1795721867.2963274,
+    "seen": 1795723677.2949624,
+    "ast_hash": "b1c1ce77d46b72b72f38051d8384c7b8",
+    "semantic_hash": "b1c1ce77d46b72b72f38051d8384c7b8"
+  },
+  "main.cpp": {
+    "mtime": 1795723040.6238427,
+    "seen": 1795723677.2949643,
+    "ast_hash": "39dfa06a33ae4ce329144a33ae7e2d2d",
+    "semantic_hash": "39dfa06a33ae4ce329144a33ae7e2d2d"
+  },
+  "models/f1_circuit/scene_coords.json": {
+    "mtime": 1795707881.520004,
+    "seen": 1795723677.294966,
+    "ast_hash": "543082b50c69c26f200c43396e4b6846",
+    "semantic_hash": "543082b50c69c26f200c43396e4b6846"
+  },
+  "opencode.json": {
+    "mtime": 1795704404.8967443,
+    "seen": 1795723677.2949677,
+    "ast_hash": "e957f6c4f83f526c43625614ac196118",
+    "semantic_hash": "e957f6c4f83f526c43625614ac196118"
+  },
+  "stb_image.cpp": {
+    "mtime": 1635946118.0,
+    "seen": 1795723677.294969,
+    "ast_hash": "f44e873668f96beeffa127951363efdc",
+    "semantic_hash": "f44e873668f96beeffa127951363efdc"
+  },
+  "stb_image.h": {
+    "mtime": 1635946118.0,
+    "seen": 1795723677.294971,
+    "ast_hash": "d5600754a43b0cd006d5c38dfbf93a4f",
+    "semantic_hash": "d5600754a43b0cd006d5c38dfbf93a4f"
+  },
+  "tiny_obj_loader.cpp": {
+    "mtime": 1603625512.0,
+    "seen": 1795723677.2949727,
+    "ast_hash": "960c5ab4720162817bb9cc09d8b3256f",
+    "semantic_hash": "960c5ab4720162817bb9cc09d8b3256f"
+  },
+  "tiny_obj_loader.h": {
+    "mtime": 1477738914.0,
+    "seen": 1795723677.2949746,
+    "ast_hash": "cfff2e6c46e87bda7fc9fae4524e3980",
+    "semantic_hash": "cfff2e6c46e87bda7fc9fae4524e3980"
+  },
+  "tools/convert_asset_to_opengl.py": {
+    "mtime": 1795722158.3389633,
+    "seen": 1795723677.2949762,
+    "ast_hash": "85b1aab1e174a23c4cad91dff50f3b6f",
+    "semantic_hash": "85b1aab1e174a23c4cad91dff50f3b6f"
+  },
+  ".opencode/skills/polyhaven-opengl-assets/SKILL.md": {
+    "mtime": 1795707465.939162,
+    "seen": 1795723677.2949781,
+    "ast_hash": "334741987f55072a7ca48cae9193b073",
+    "semantic_hash": "334741987f55072a7ca48cae9193b073"
+  },
+  "README.md": {
+    "mtime": 1795619031.270817,
+    "seen": 1795723677.2949803,
+    "ast_hash": "2aa9a4499f672526a402e12a50dae607",
+    "semantic_hash": "2aa9a4499f672526a402e12a50dae607"
+  },
+  "models/f1_circuit/asphalt.png": {
+    "mtime": 1795707862.4492595,
+    "seen": 1795723677.2949822,
+    "ast_hash": "50062e471d96de257533f8a9636890da",
+    "semantic_hash": "50062e471d96de257533f8a9636890da"
+  },
+  "models/f1_circuit/asphalt_specular.png": {
+    "mtime": 1795707863.128601,
+    "seen": 1795723677.2949836,
+    "ast_hash": "afa94e7ba02e1a544f03cb29b904bb3f",
+    "semantic_hash": "afa94e7ba02e1a544f03cb29b904bb3f"
+  },
+  "models/f1_circuit/billboards.png": {
+    "mtime": 1795702855.4267175,
+    "seen": 1795723677.2949855,
+    "ast_hash": "07b4fd28bb08c8f4d2ca1adb3a80b388",
+    "semantic_hash": "07b4fd28bb08c8f4d2ca1adb3a80b388"
+  },
+  "models/f1_circuit/billboards_specular.png": {
+    "mtime": 1795702855.6813142,
+    "seen": 1795723677.2949872,
+    "ast_hash": "b495148c915fbc8f48e8d9a3a2d65e56",
+    "semantic_hash": "b495148c915fbc8f48e8d9a3a2d65e56"
+  },
+  "models/f1_circuit/car_body.png": {
+    "mtime": 1795707865.968392,
+    "seen": 1795723677.2949893,
+    "ast_hash": "35b8e1c5ac3e5cc72849c4029fbacd43",
+    "semantic_hash": "35b8e1c5ac3e5cc72849c4029fbacd43"
+  },
+  "models/f1_circuit/concrete.png": {
+    "mtime": 1795707864.3866038,
+    "seen": 1795723677.294991,
+    "ast_hash": "ab30bf75ff10d7b4202f24b2ed805725",
+    "semantic_hash": "ab30bf75ff10d7b4202f24b2ed805725"
+  },
+  "models/f1_circuit/containers.png": {
+    "mtime": 1795702857.479582,
+    "seen": 1795723677.2949927,
+    "ast_hash": "5f362a9e6def029d9ff597e16c418143",
+    "semantic_hash": "5f362a9e6def029d9ff597e16c418143"
+  },
+  "models/f1_circuit/containers_specular.png": {
+    "mtime": 1795702857.7688758,
+    "seen": 1795723677.2949944,
+    "ast_hash": "668d92438f44614cd7d7e6832d58d4b4",
+    "semantic_hash": "668d92438f44614cd7d7e6832d58d4b4"
+  },
+  "models/f1_circuit/crowd.png": {
+    "mtime": 1795702854.6548882,
+    "seen": 1795723677.2949963,
+    "ast_hash": "e8028f3b42698fc6c20ed55dc5fd6512",
+    "semantic_hash": "e8028f3b42698fc6c20ed55dc5fd6512"
+  },
+  "models/f1_circuit/crowd_specular.png": {
+    "mtime": 1795702854.950526,
+    "seen": 1795723677.294998,
+    "ast_hash": "aa429e7f43e755e94c537ae42f50bacd",
+    "semantic_hash": "aa429e7f43e755e94c537ae42f50bacd"
+  },
+  "models/f1_circuit/curb.png": {
+    "mtime": 1795707863.7553077,
+    "seen": 1795723677.295,
+    "ast_hash": "8589dfc0b988c3ae177db8d26221024c",
+    "semantic_hash": "8589dfc0b988c3ae177db8d26221024c"
+  },
+  "models/f1_circuit/grass.png": {
+    "mtime": 1795707865.1922853,
+    "seen": 1795723677.2950017,
+    "ast_hash": "cd05d34cfb4b27c4b20015cc7adf0b82",
+    "semantic_hash": "cd05d34cfb4b27c4b20015cc7adf0b82"
+  },
+  "models/f1_circuit/pine_forest.png": {
+    "mtime": 1795707877.761915,
+    "seen": 1795723677.2950034,
+    "ast_hash": "6a401f208022b62756da483d68f8bb98",
+    "semantic_hash": "6a401f208022b62756da483d68f8bb98"
+  },
+  "models/f1_circuit/pine_forest_specular.png": {
+    "mtime": 1795707881.323559,
+    "seen": 1795723677.295005,
+    "ast_hash": "b6c078ca5dfa26ef1683959f65a1e84d",
+    "semantic_hash": "b6c078ca5dfa26ef1683959f65a1e84d"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_02_ao_1k.png": {
+    "mtime": 1795706498.425439,
+    "seen": 1795723677.2950068,
+    "ast_hash": "67782606ab946aee870e6cf8051501f6",
+    "semantic_hash": "67782606ab946aee870e6cf8051501f6"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_02_diffuse_1k.png": {
+    "mtime": 1795706495.330766,
+    "seen": 1795723677.2950084,
+    "ast_hash": "ac3d05aae774a5dce71a31b8c761fa47",
+    "semantic_hash": "ac3d05aae774a5dce71a31b8c761fa47"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_02_displacement_1k.png": {
+    "mtime": 1795706496.5174315,
+    "seen": 1795723677.2950106,
+    "ast_hash": "824f2801f406e2991ce85ee304a9354d",
+    "semantic_hash": "824f2801f406e2991ce85ee304a9354d"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_02_roughness_1k.png": {
+    "mtime": 1795706495.8117158,
+    "seen": 1795723677.2950122,
+    "ast_hash": "7db5fbd81763e89539cc0d808a97449e",
+    "semantic_hash": "7db5fbd81763e89539cc0d808a97449e"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_pit_lane_ao_1k.png": {
+    "mtime": 1795706493.1045644,
+    "seen": 1795723677.2950146,
+    "ast_hash": "e42bbfeca70329eeb0a27481b95eb011",
+    "semantic_hash": "e42bbfeca70329eeb0a27481b95eb011"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_pit_lane_diffuse_1k.png": {
+    "mtime": 1795706486.2064722,
+    "seen": 1795723677.2950163,
+    "ast_hash": "452ef95f2a8d07e980f35f51db371bea",
+    "semantic_hash": "452ef95f2a8d07e980f35f51db371bea"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_pit_lane_displacement_1k.png": {
+    "mtime": 1795706490.346461,
+    "seen": 1795723677.2950206,
+    "ast_hash": "0a7f0c0e37e0d46043099d92a588991e",
+    "semantic_hash": "0a7f0c0e37e0d46043099d92a588991e"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_pit_lane_roughness_1k.png": {
+    "mtime": 1795706488.3509066,
+    "seen": 1795723677.295022,
+    "ast_hash": "658e850c1a67bfd9381a51beff3bb0cc",
+    "semantic_hash": "658e850c1a67bfd9381a51beff3bb0cc"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_track_ao_1k.png": {
+    "mtime": 1795706482.992481,
+    "seen": 1795723677.295024,
+    "ast_hash": "ab027d04f509da36f2098c8fa53a1594",
+    "semantic_hash": "ab027d04f509da36f2098c8fa53a1594"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_track_diffuse_1k.png": {
+    "mtime": 1795706476.0608277,
+    "seen": 1795723677.2950256,
+    "ast_hash": "10ac8b303641094d451807d161bb724a",
+    "semantic_hash": "10ac8b303641094d451807d161bb724a"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_track_displacement_1k.png": {
+    "mtime": 1795706480.5136871,
+    "seen": 1795723677.2950273,
+    "ast_hash": "a70a3b47069f56629b076beb7fbf69d1",
+    "semantic_hash": "a70a3b47069f56629b076beb7fbf69d1"
+  },
+  "models/f1_circuit/polyhaven_downloads/asphalt_track_roughness_1k.png": {
+    "mtime": 1795706477.8594947,
+    "seen": 1795723677.2950287,
+    "ast_hash": "c092a77d75b861a8b3be9f31e7ec5067",
+    "semantic_hash": "c092a77d75b861a8b3be9f31e7ec5067"
+  },
+  "models/f1_circuit/tower.png": {
+    "mtime": 1795702858.6362305,
+    "seen": 1795723677.2950306,
+    "ast_hash": "a6c099c01f1cd40862df387b7eb89701",
+    "semantic_hash": "a6c099c01f1cd40862df387b7eb89701"
+  },
+  "models/f1_circuit/tower_specular.png": {
+    "mtime": 1795702859.2938228,
+    "seen": 1795723677.2950323,
+    "ast_hash": "a300d5d0a4618e990c5d3341940177ef",
+    "semantic_hash": "a300d5d0a4618e990c5d3341940177ef"
+  },
+  "models/f1_circuit/trees.png": {
+    "mtime": 1795702856.3780553,
+    "seen": 1795723677.2950342,
+    "ast_hash": "7b7e318781d2c764122a222043e72364",
+    "semantic_hash": "7b7e318781d2c764122a222043e72364"
+  },
+  "models/f1_circuit/trees_specular.png": {
+    "mtime": 1795702856.8830185,
+    "seen": 1795723677.2950356,
+    "ast_hash": "af7e15541191acbb6126592b8fef3215",
+    "semantic_hash": "af7e15541191acbb6126592b8fef3215"
+  },
+  "models/teapot/bricks2.jpg": {
+    "mtime": 1668079782.0,
+    "seen": 1795723677.2950375,
+    "ast_hash": "a079afb8b18687f9a2c837436cf62e06",
+    "semantic_hash": "a079afb8b18687f9a2c837436cf62e06"
+  },
+  "models/teapot/bricks2_spec.jpg": {
+    "mtime": 1668079782.0,
+    "seen": 1795723677.2950394,
+    "ast_hash": "7be1c5175bdf9a9a223237651ceb78ad",
+    "semantic_hash": "7be1c5175bdf9a9a223237651ceb78ad"
+  }
+}

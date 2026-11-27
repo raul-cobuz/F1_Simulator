@@ -1,15 +1,20 @@
 #include "Model3D.hpp"
+#include <filesystem>
+#include <stdexcept>
 
 namespace gps {
 
-	void Model3D::LoadModel(std::string fileName) {
+    static bool stbiFlipSet = [](){ stbi_set_flip_vertically_on_load(true); return true; }();
 
-        std::string basePath = fileName.substr(0, fileName.find_last_of('/')) + "/";
-		ReadOBJ(fileName, basePath);
-	}
-
-    void Model3D::LoadModel(std::string fileName, std::string basePath)	{
-
+	void Model3D::LoadModel(std::string fileName, std::string basePath) {
+        if (basePath.empty()) {
+            std::filesystem::path parent = std::filesystem::path(fileName).parent_path();
+            if (!parent.empty()) {
+                basePath = (parent / "").string();
+            }
+        } else {
+            basePath = (std::filesystem::path(basePath) / "").string();
+        }
 		ReadOBJ(fileName, basePath);
 	}
 
@@ -39,8 +44,7 @@ namespace gps {
 		}
 
 		if (!ret) {
-
-			exit(1);
+			throw std::runtime_error(std::string("Failed to load OBJ: ") + fileName + (err.empty() ? "" : " - " + err));
 		}
 
 		std::cout << "# of shapes    : " << shapes.size() << std::endl;
@@ -181,7 +185,7 @@ namespace gps {
 
 		if (!image_data) {
 			fprintf(stderr, "ERROR: could not load %s\n", file_name);
-			return false;
+			return 0;
 		}
 		// NPOT check
 		if ((x & (x - 1)) != 0 || (y & (y - 1)) != 0) {
@@ -190,34 +194,13 @@ namespace gps {
 			);
 		}
 
-		int width_in_bytes = x * 4;
-		unsigned char *top = NULL;
-		unsigned char *bottom = NULL;
-		unsigned char temp = 0;
-		int half_height = y / 2;
-
-		for (int row = 0; row < half_height; row++) {
-
-			top = image_data + row * width_in_bytes;
-			bottom = image_data + (y - row - 1) * width_in_bytes;
-
-			for (int col = 0; col < width_in_bytes; col++) {
-
-				temp = *top;
-				*top = *bottom;
-				*bottom = temp;
-				top++;
-				bottom++;
-			}
-		}
-
 		GLuint textureID;
 		glGenTextures(1, &textureID);
 		glBindTexture(GL_TEXTURE_2D, textureID);
 		glTexImage2D(
 			GL_TEXTURE_2D,
 			0,
-			GL_SRGB, //GL_SRGB,//GL_RGBA,
+			GL_SRGB,
 			x,
 			y,
 			0,
@@ -233,6 +216,7 @@ namespace gps {
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 		glBindTexture(GL_TEXTURE_2D, 0);
 
+		stbi_image_free(image_data);
 		return textureID;
 	}
 

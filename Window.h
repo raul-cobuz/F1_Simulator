@@ -32,8 +32,8 @@ namespace gps {
         void setWindowDimensions(WindowDimensions dimensions);
 
     private:
-        WindowDimensions dimensions;
-        GLFWwindow *window;
+        WindowDimensions dimensions{};
+        GLFWwindow *window = nullptr;
     };
 }
 
