@@ -1,0 +1,5 @@
+opengl_app
+*.exe
+*.o
+*.blend
+models/f1_circuit/polyhaven_downloads/

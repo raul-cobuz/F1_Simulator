@@ -25,6 +25,19 @@ namespace gps {
 			meshes[i].Draw(shaderProgram);
 	}
 
+	// Draw each mesh once per instance using the instance buffers
+	void Model3D::DrawInstanced(gps::Shader shaderProgram) {
+
+		for (int i = 0; i < meshes.size(); i++)
+			meshes[i].DrawInstanced(shaderProgram);
+	}
+
+	void Model3D::SetupInstances(const std::vector<glm::mat4>& transforms) {
+
+		for (int i = 0; i < meshes.size(); i++)
+			meshes[i].SetupInstances(transforms);
+	}
+
 	// Does the parsing of the .obj file and fills in the data structure
 	void Model3D::ReadOBJ(std::string fileName, std::string basePath) {
 
@@ -232,9 +245,11 @@ namespace gps {
             GLuint VBO = meshes.at(i).getBuffers().VBO;
             GLuint EBO = meshes.at(i).getBuffers().EBO;
             GLuint VAO = meshes.at(i).getBuffers().VAO;
+            GLuint instanceVBO = meshes.at(i).getBuffers().instanceVBO;
             glDeleteBuffers(1, &VBO);
             glDeleteBuffers(1, &EBO);
             glDeleteVertexArrays(1, &VAO);
+            if (instanceVBO != 0) glDeleteBuffers(1, &instanceVBO);
         }
 	}
 }

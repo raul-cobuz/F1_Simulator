@@ -45,6 +45,7 @@ namespace gps {
         GLuint VAO;
         GLuint VBO;
         GLuint EBO;
+        GLuint instanceVBO;
     };
 
     class Mesh {
@@ -59,13 +60,17 @@ namespace gps {
 	    Buffers getBuffers();
 
 	    void Draw(gps::Shader shader);
+	    void DrawInstanced(gps::Shader shader);
+	    void SetupInstances(const std::vector<glm::mat4>& transforms);
 
     private:
         /*  Render data  */
         Buffers buffers;
+        GLsizei instanceCount = 0;
 
 	    // Initializes all the buffer objects/arrays
 	    void setupMesh();
+	    void drawInternal(gps::Shader shader, bool instanced);
 
     };
 

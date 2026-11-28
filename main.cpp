@@ -18,6 +18,10 @@
 #include "Camera.hpp"
 #include "Model3D.hpp"
 
+#include "imgui.h"
+#include "imgui_impl_glfw.h"
+#include "imgui_impl_opengl3.h"
+
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -183,7 +187,7 @@ std::unique_ptr<SceneAsset> billboardsAsset;
 std::unique_ptr<SceneAsset> treesAsset;
 std::unique_ptr<SceneAsset> containersAsset;
 std::unique_ptr<SceneAsset> towerAsset;
-std::unique_ptr<SceneAsset> pineForestAsset;
+std::unique_ptr<SceneAsset> pineTreeAsset;
 std::array<CarState, CAR_COUNT> cars;
 int focusedCar = 0;
 bool carsMoving = true;
@@ -201,6 +205,32 @@ bool fogEnabled = true;
 glm::mat4 lightSpaceMatrix(1.0f);
 GLuint shadowFBO = 0;
 GLuint shadowMap = 0;
+
+gps::Shader blurShader;
+gps::Shader postShader;
+bool bloomEnabled = true;
+float bloomStrength = 1.0f;
+float exposure = 1.0f;
+int fbWidth = 1280;
+int fbHeight = 800;
+
+GLuint hdrFBO = 0;
+GLuint hdrColorTex = 0;
+GLuint hdrBrightTex = 0;
+GLuint hdrDepthRbo = 0;
+GLuint blurFBO[2] = {0, 0};
+GLuint blurTex[2] = {0, 0};
+GLuint quadVAO = 0;
+GLuint quadVBO = 0;
+GLint blurHorizontalLoc = -1;
+GLint blurImageLoc = -1;
+GLint postSceneLoc = -1;
+GLint postBloomLoc = -1;
+GLint postExposureLoc = -1;
+GLint postBloomStrengthLoc = -1;
+GLint sceneUseInstancingLoc = -1;
+GLint depthUseInstancingLoc = -1;
+std::vector<glm::mat4> pineInstances;
 
 GLuint rainVAO = 0;
 GLuint rainVBO = 0;
@@ -231,13 +261,20 @@ glm::vec3 chaseTarget(0.0f);
 float tourTime = 0.0f;
 bool floodlightsEnabled = true;
 bool spotlightsEnabled = true;
+bool moonEnabled = true;
+bool rainEnabled = true;
 bool flatShading = false;
 GLenum polygonMode = GL_FILL;
+bool showUI = true;
 
 void enterDriveMode();
 void exitDriveMode();
 void resetFocusedCar();
 void snapChaseCamera();
+void toggleChaseCamera();
+void toggleCameraTour();
+void createPostProcessFBOs(int width, int height);
+void destroyPostProcessFBOs();
 
 GLenum glCheckError_(const char *file, int line)
 {
@@ -268,9 +305,13 @@ void windowResizeCallback(GLFWwindow* window, int width, int height) {
     myWindow.setWindowDimensions({width, height});
     glViewport(0, 0, width, height);
     updateProjection(width, height);
+    fbWidth = width;
+    fbHeight = height;
+    createPostProcessFBOs(width, height);
 }
 
 void mouseCallback(GLFWwindow* window, double xpos, double ypos) {
+    if (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse) return;
     if (!cursorDisabled || !glfwGetWindowAttrib(window, GLFW_FOCUSED)) {
         firstMouse = true;
         return;
@@ -311,6 +352,19 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
         return;
     }
 
+    if (key == GLFW_KEY_H) {
+        showUI = !showUI;
+        cursorDisabled = !showUI;
+        glfwSetInputMode(window, GLFW_CURSOR, cursorDisabled ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+        firstMouse = true;
+        ignoreMouseUntil = glfwGetTime() + 0.25;
+        if (showUI) std::fill(pressedKeys, pressedKeys + 1024, GL_FALSE);
+        std::cout << "UI: " << (showUI ? "visible" : "hidden") << std::endl;
+        return;
+    }
+
+    if (showUI) return;
+
     switch (key) {
         case GLFW_KEY_TAB:
             cursorDisabled = !cursorDisabled;
@@ -332,17 +386,7 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
             }
             break;
         case GLFW_KEY_V:
-            if (driveMode) {
-                exitDriveMode();
-                std::cout << "Chase camera: off | Drive mode: off" << std::endl;
-            } else {
-                chaseCamera = !chaseCamera;
-                if (chaseCamera) {
-                    cameraTour = false;
-                    snapChaseCamera();
-                }
-                std::cout << "Chase camera: " << (chaseCamera ? "on" : "off") << std::endl;
-            }
+            toggleChaseCamera();
             break;
         case GLFW_KEY_B:
             if (driveMode) {
@@ -358,13 +402,7 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
             std::cout << "Car reset" << std::endl;
             break;
         case GLFW_KEY_P:
-            cameraTour = !cameraTour;
-            tourTime = 0.0f;
-            if (cameraTour) {
-                chaseCamera = false;
-                if (driveMode) exitDriveMode();
-            }
-            std::cout << "Camera tour: " << (cameraTour ? "on" : "off") << std::endl;
+            toggleCameraTour();
             break;
         case GLFW_KEY_1:
             polygonMode = GL_FILL;
@@ -410,6 +448,18 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
         case GLFW_KEY_MINUS:
             fogDensity = std::max(fogDensity - 0.0005f, 0.0f);
             std::cout << "Fog density: " << fogDensity << std::endl;
+            break;
+        case GLFW_KEY_O:
+            bloomEnabled = !bloomEnabled;
+            std::cout << "Bloom: " << (bloomEnabled ? "on" : "off") << std::endl;
+            break;
+        case GLFW_KEY_LEFT_BRACKET:
+            exposure = std::max(0.2f, exposure - 0.1f);
+            std::cout << "Exposure: " << exposure << std::endl;
+            break;
+        case GLFW_KEY_RIGHT_BRACKET:
+            exposure = std::min(4.0f, exposure + 0.1f);
+            std::cout << "Exposure: " << exposure << std::endl;
             break;
         default:
             break;
@@ -972,6 +1022,36 @@ void addAsset(const std::string& name) {
     sceneAssets.push_back(loadModel(name));
 }
 
+// Instance transforms for pine_tree.obj, filtered against the scene colliders.
+std::vector<glm::mat4> loadPineInstances() {
+    std::vector<glm::mat4> transforms;
+    std::ifstream file("models/f1_circuit/pine_instances.json");
+    if (!file) {
+        std::cout << "pine_instances.json not found, no trees instanced" << std::endl;
+        return transforms;
+    }
+
+    try {
+        json j;
+        file >> j;
+        for (const auto& point : j.at("instances")) {
+            glm::vec3 position(point.at(0).get<float>(), 0.0f, point.at(1).get<float>());
+            bool blocked = false;
+            for (const Aabb& box : colliders) {
+                if (position.x > box.min.x - 1.5f && position.x < box.max.x + 1.5f &&
+                    position.z > box.min.z - 1.5f && position.z < box.max.z + 1.5f) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (!blocked) transforms.push_back(glm::translate(glm::mat4(1.0f), position));
+        }
+    } catch (const json::exception& e) {
+        std::cerr << "Pine instance parse error: " << e.what() << std::endl;
+    }
+    return transforms;
+}
+
 void initCars() {
     for (int i = 0; i < CAR_COUNT; ++i) {
         CarState& state = cars[i];
@@ -1001,7 +1081,9 @@ void initModels() {
     treesAsset = loadModel("trees");
     containersAsset = loadModel("containers");
     towerAsset = loadModel("tower");
-    pineForestAsset = loadModel("pine_forest");
+    pineTreeAsset = loadModel("pine_tree");
+    pineInstances = loadPineInstances();
+    pineTreeAsset->model.SetupInstances(pineInstances);
 
     carBody = loadModel("car_body");
     const char* wheelNames[4] = {"wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"};
@@ -1062,6 +1144,8 @@ void initShadowResources() {
     depthShader.useShaderProgram();
     depthLightSpaceLoc = glGetUniformLocation(depthShader.shaderProgram, "lightSpaceMatrix");
     depthModelLoc = glGetUniformLocation(depthShader.shaderProgram, "model");
+    depthUseInstancingLoc = glGetUniformLocation(depthShader.shaderProgram, "useInstancing");
+    glUniform1i(depthUseInstancingLoc, 0);
 }
 
 void initRain() {
@@ -1198,6 +1282,149 @@ void initSkybox() {
     glUniform1i(skyboxSamplerLoc, 9);
 }
 
+void drawFullscreenQuad() {
+    glBindVertexArray(quadVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+}
+
+void destroyPostProcessFBOs() {
+    if (hdrFBO) { glDeleteFramebuffers(1, &hdrFBO); hdrFBO = 0; }
+    if (hdrColorTex) { glDeleteTextures(1, &hdrColorTex); hdrColorTex = 0; }
+    if (hdrBrightTex) { glDeleteTextures(1, &hdrBrightTex); hdrBrightTex = 0; }
+    if (hdrDepthRbo) { glDeleteRenderbuffers(1, &hdrDepthRbo); hdrDepthRbo = 0; }
+    for (int i = 0; i < 2; ++i) {
+        if (blurFBO[i]) { glDeleteFramebuffers(1, &blurFBO[i]); blurFBO[i] = 0; }
+        if (blurTex[i]) { glDeleteTextures(1, &blurTex[i]); blurTex[i] = 0; }
+    }
+}
+
+// shortcut: HDR targets are single-sample (no MSAA); upgrade to multisampled FBO + blit if aliasing shows.
+void createPostProcessFBOs(int width, int height) {
+    destroyPostProcessFBOs();
+
+    glGenFramebuffers(1, &hdrFBO);
+    glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO);
+
+    glGenTextures(1, &hdrColorTex);
+    glBindTexture(GL_TEXTURE_2D, hdrColorTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hdrColorTex, 0);
+
+    glGenTextures(1, &hdrBrightTex);
+    glBindTexture(GL_TEXTURE_2D, hdrBrightTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, hdrBrightTex, 0);
+
+    glGenRenderbuffers(1, &hdrDepthRbo);
+    glBindRenderbuffer(GL_RENDERBUFFER, hdrDepthRbo);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, hdrDepthRbo);
+
+    const GLenum hdrAttachments[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2, hdrAttachments);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        std::cout << "HDR framebuffer incomplete" << std::endl;
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        glGenFramebuffers(1, &blurFBO[i]);
+        glBindFramebuffer(GL_FRAMEBUFFER, blurFBO[i]);
+        glGenTextures(1, &blurTex[i]);
+        glBindTexture(GL_TEXTURE_2D, blurTex[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blurTex[i], 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            std::cout << "Blur framebuffer " << i << " incomplete" << std::endl;
+        }
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void initPostProcessQuad() {
+    const float vertices[] = {
+        -1.0f, -1.0f, 0.0f, 0.0f,
+         1.0f, -1.0f, 1.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 1.0f,
+        -1.0f, -1.0f, 0.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 1.0f,
+        -1.0f,  1.0f, 0.0f, 1.0f
+    };
+    glGenVertexArrays(1, &quadVAO);
+    glGenBuffers(1, &quadVBO);
+    glBindVertexArray(quadVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+    glBindVertexArray(0);
+}
+
+void postProcess() {
+    glDisable(GL_DEPTH_TEST);
+    GLuint bloomSrc = hdrBrightTex;
+    for (int iteration = 0; iteration < 2; ++iteration) {
+        glBindFramebuffer(GL_FRAMEBUFFER, blurFBO[0]);
+        glViewport(0, 0, fbWidth, fbHeight);
+        blurShader.useShaderProgram();
+        glUniform1i(blurHorizontalLoc, 1);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, bloomSrc);
+        glUniform1i(blurImageLoc, 0);
+        drawFullscreenQuad();
+
+        glBindFramebuffer(GL_FRAMEBUFFER, blurFBO[1]);
+        blurShader.useShaderProgram();
+        glUniform1i(blurHorizontalLoc, 0);
+        glBindTexture(GL_TEXTURE_2D, blurTex[0]);
+        glUniform1i(blurImageLoc, 0);
+        drawFullscreenQuad();
+
+        bloomSrc = blurTex[1];
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, fbWidth, fbHeight);
+    glDisable(GL_FRAMEBUFFER_SRGB);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    postShader.useShaderProgram();
+    glUniform1f(postExposureLoc, exposure);
+    glUniform1f(postBloomStrengthLoc, bloomEnabled ? bloomStrength : 0.0f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, hdrColorTex);
+    glUniform1i(postSceneLoc, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, bloomSrc);
+    glUniform1i(postBloomLoc, 1);
+    drawFullscreenQuad();
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_FRAMEBUFFER_SRGB);
+    glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
+    glClearColor(fogColor.r, fogColor.g, fogColor.b, 1.0f);
+}
+
 void renderSkybox() {
     glDepthFunc(GL_LEQUAL);
     glDepthMask(GL_FALSE);
@@ -1267,9 +1494,83 @@ void initOpenGLWindow() {
 }
 
 void setWindowCallbacks() {
-    glfwSetWindowSizeCallback(myWindow.getWindow(), windowResizeCallback);
+    glfwSetFramebufferSizeCallback(myWindow.getWindow(), windowResizeCallback);
     glfwSetKeyCallback(myWindow.getWindow(), keyboardCallback);
     glfwSetCursorPosCallback(myWindow.getWindow(), mouseCallback);
+}
+
+void initImGui() {
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::StyleColorsDark();
+    ImGui_ImplGlfw_InitForOpenGL(myWindow.getWindow(), true);
+    ImGui_ImplOpenGL3_Init("#version 410");
+}
+
+const char* currentModeLabel() {
+    if (driveMode) return "Drive Mode";
+    if (cameraTour) return "Presentation Tour";
+    if (chaseCamera) return "Chase Camera";
+    return "Free Cam";
+}
+
+void renderUI() {
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowBgAlpha(0.86f);
+    ImGui::Begin("F1 Night Control", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+
+    ImGui::Text("FPS: %.1f | Frame: %.2f ms", io.Framerate, 1000.0f / std::max(io.Framerate, 0.001f));
+    ImGui::Text("Mode: %s | Speed: %.1f m/s", currentModeLabel(), std::abs(cars[focusedCar].speed));
+    ImGui::Separator();
+
+    ImGui::TextUnformatted("Render Mode");
+    if (ImGui::RadioButton("Solid", polygonMode == GL_FILL)) {
+        polygonMode = GL_FILL;
+        glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Wireframe", polygonMode == GL_LINE)) {
+        polygonMode = GL_LINE;
+        glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Point", polygonMode == GL_POINT)) {
+        polygonMode = GL_POINT;
+        glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
+        glPointSize(3.0f);
+    }
+    ImGui::Checkbox("Flat shading", &flatShading);
+    ImGui::Separator();
+
+    ImGui::TextUnformatted("Lighting & Atmosphere");
+    ImGui::Checkbox("Moon (directional)", &moonEnabled);
+    ImGui::Checkbox("Floodlights (point)", &floodlightsEnabled);
+    ImGui::Checkbox("Car spotlight", &spotlightsEnabled);
+    ImGui::Checkbox("Rain", &rainEnabled);
+    ImGui::Checkbox("Fog", &fogEnabled);
+    ImGui::SliderFloat("Fog density", &fogDensity, 0.0f, 0.01f, "%.4f");
+    ImGui::SliderFloat("Exposure", &exposure, 0.2f, 4.0f, "%.2f");
+    ImGui::Checkbox("Bloom", &bloomEnabled);
+    ImGui::SliderFloat("Bloom strength", &bloomStrength, 0.0f, 3.0f, "%.2f");
+    ImGui::Separator();
+
+    ImGui::TextUnformatted("Animations & Camera");
+    if (ImGui::Button(carsMoving ? "Pause Animations" : "Resume Animations")) carsMoving = !carsMoving;
+    ImGui::SameLine();
+    if (ImGui::Button("Reset Car")) resetFocusedCar();
+    if (ImGui::Button(chaseCamera ? "Disable Chase Camera" : "Chase Camera")) toggleChaseCamera();
+    ImGui::SameLine();
+    if (ImGui::Button(cameraTour ? "Stop Presentation Tour" : "Presentation Tour")) toggleCameraTour();
+
+    ImGui::End();
+}
+
+void shutdownImGui() {
+    if (!ImGui::GetCurrentContext()) return;
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
 }
 
 void initOpenGLState() {
@@ -1290,6 +1591,8 @@ void initShaders() {
     depthShader.loadShader("shaders/depth.vert", "shaders/depth.frag");
     rainShader.loadShader("shaders/rain.vert", "shaders/rain.frag");
     skyboxShader.loadShader("shaders/skybox.vert", "shaders/skybox.frag");
+    blurShader.loadShader("shaders/blur.vert", "shaders/blur.frag");
+    postShader.loadShader("shaders/postprocess.vert", "shaders/postprocess.frag");
 }
 
 void initUniforms() {
@@ -1319,6 +1622,7 @@ void initUniforms() {
     fogColorLoc = glGetUniformLocation(program, "fogColor");
     fogDensityLoc = glGetUniformLocation(program, "fogDensity");
     fogEnabledLoc = glGetUniformLocation(program, "fogEnabled");
+    sceneUseInstancingLoc = glGetUniformLocation(program, "useInstancing");
 
     glm::vec3 ambientColor(0.05f, 0.06f, 0.09f);
 
@@ -1330,9 +1634,22 @@ void initUniforms() {
     glUniform1f(spotOuterCosLoc, std::cos(glm::radians(28.0f)));
     glUniform1i(glGetUniformLocation(program, "shadowMap"), 8);
     glUniform3fv(fogColorLoc, 1, glm::value_ptr(fogColor));
+    glUniform1i(sceneUseInstancingLoc, 0);
 
     rainShader.useShaderProgram();
     rainViewProjectionLoc = glGetUniformLocation(rainShader.shaderProgram, "viewProjection");
+
+    blurShader.useShaderProgram();
+    blurImageLoc = glGetUniformLocation(blurShader.shaderProgram, "image");
+    blurHorizontalLoc = glGetUniformLocation(blurShader.shaderProgram, "horizontal");
+
+    postShader.useShaderProgram();
+    postSceneLoc = glGetUniformLocation(postShader.shaderProgram, "sceneTexture");
+    postBloomLoc = glGetUniformLocation(postShader.shaderProgram, "bloomTexture");
+    postExposureLoc = glGetUniformLocation(postShader.shaderProgram, "exposure");
+    postBloomStrengthLoc = glGetUniformLocation(postShader.shaderProgram, "bloomStrength");
+    glUniform1i(postSceneLoc, 0);
+    glUniform1i(postBloomLoc, 1);
 
     updateProjection(myWindow.getWindowDimensions().width, myWindow.getWindowDimensions().height);
 }
@@ -1363,7 +1680,7 @@ void moveCameraStep(gps::MOVE_DIRECTION direction, float distance) {
 }
 
 void processMovement(float dt) {
-    if (driveMode) return;
+    if (driveMode || showUI) return;
 
     float speed = cameraSpeed * dt;
     if (pressedKeys[GLFW_KEY_LEFT_SHIFT] || pressedKeys[GLFW_KEY_RIGHT_SHIFT]) speed *= 3.0f;
@@ -1398,6 +1715,30 @@ void snapChaseCamera() {
     chaseDesired(cars[focusedCar], chasePosition, chaseTarget);
 }
 
+void toggleChaseCamera() {
+    if (driveMode) {
+        exitDriveMode();
+        std::cout << "Chase camera: off | Drive mode: off" << std::endl;
+    } else {
+        chaseCamera = !chaseCamera;
+        if (chaseCamera) {
+            cameraTour = false;
+            snapChaseCamera();
+        }
+        std::cout << "Chase camera: " << (chaseCamera ? "on" : "off") << std::endl;
+    }
+}
+
+void toggleCameraTour() {
+    cameraTour = !cameraTour;
+    tourTime = 0.0f;
+    if (cameraTour) {
+        chaseCamera = false;
+        if (driveMode) exitDriveMode();
+    }
+    std::cout << "Camera tour: " << (cameraTour ? "on" : "off") << std::endl;
+}
+
 void updateChaseCamera(float dt) {
     glm::vec3 position;
     glm::vec3 target;
@@ -1428,6 +1769,9 @@ void updateCamera(float dt) {
 }
 
 void setLightUniforms() {
+    glm::vec3 dirColor = moonEnabled ? moonColor : glm::vec3(0.0f);
+    glUniform3fv(dirLightColorLoc, 1, glm::value_ptr(dirColor));
+
     glm::vec3 pointPositions[MAX_POINT_LIGHTS];
     glm::vec3 pointColors[MAX_POINT_LIGHTS];
     glm::vec3 floodColor = floodlightsEnabled ? glm::vec3(1.0f, 0.82f, 0.58f) * 1.35f : glm::vec3(0.0f);
@@ -1472,7 +1816,12 @@ void renderShadowPass() {
     }
     if (containersAsset) drawDepth(containersAsset->model, containersAsset->transform);
     if (towerAsset) drawDepth(towerAsset->model, towerAsset->transform);
-    if (pineForestAsset) drawDepth(pineForestAsset->model, pineForestAsset->transform);
+    if (pineTreeAsset && !pineInstances.empty()) {
+        glUniformMatrix4fv(depthModelLoc, 1, GL_FALSE, glm::value_ptr(pineTreeAsset->transform));
+        glUniform1i(depthUseInstancingLoc, 1);
+        pineTreeAsset->model.DrawInstanced(depthShader);
+        glUniform1i(depthUseInstancingLoc, 0);
+    }
     for (const CarState& state : cars) {
         drawDepth(carBody->model, state.bodyTransform);
         for (int i = 0; i < 4; ++i) {
@@ -1496,7 +1845,7 @@ void renderShadowPass() {
     glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, myWindow.getWindowDimensions().width, myWindow.getWindowDimensions().height);
+    glViewport(0, 0, fbWidth, fbHeight);
 }
 
 void renderRain() {
@@ -1517,6 +1866,8 @@ void renderRain() {
 void renderScene(float dt) {
     renderShadowPass();
 
+    glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO);
+    glViewport(0, 0, fbWidth, fbHeight);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     sceneShader.useShaderProgram();
@@ -1547,7 +1898,16 @@ void renderScene(float dt) {
     if (treesAsset) drawLit(treesAsset->model, treesAsset->transform, glm::vec3(1.0f), 0.0f);
     if (containersAsset) drawLit(containersAsset->model, containersAsset->transform, glm::vec3(1.0f), 0.0f);
     if (towerAsset) drawLit(towerAsset->model, towerAsset->transform, glm::vec3(1.0f), 0.0f);
-    if (pineForestAsset) drawLit(pineForestAsset->model, pineForestAsset->transform, glm::vec3(1.0f), 0.0f);
+    if (pineTreeAsset && !pineInstances.empty()) {
+        glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(pineTreeAsset->transform)));
+        glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(pineTreeAsset->transform));
+        glUniformMatrix3fv(normalMatrixLoc, 1, GL_FALSE, glm::value_ptr(normalMatrix));
+        glUniform3fv(accentColorLoc, 1, glm::value_ptr(glm::vec3(1.0f)));
+        glUniform1f(accentMixLoc, 0.0f);
+        glUniform1i(sceneUseInstancingLoc, 1);
+        pineTreeAsset->model.DrawInstanced(sceneShader);
+        glUniform1i(sceneUseInstancingLoc, 0);
+    }
 
     // Animated crowd: subtle vertical oscillation + slight rotation (applause/enthusiasm)
     if (crowdAsset) {
@@ -1567,11 +1927,16 @@ void renderScene(float dt) {
     }
 
     renderSkybox();
-    updateRain(dt);
-    renderRain();
+    if (rainEnabled) {
+        updateRain(dt);
+        renderRain();
+    }
+
+    postProcess();
 }
 
 void cleanup() {
+    shutdownImGui();
     myWindow.Delete();
 }
 
@@ -1585,20 +1950,26 @@ int main(int argc, const char * argv[]) {
         initUniforms();
         initSkybox();
         initRain();
+        glfwGetFramebufferSize(myWindow.getWindow(), &fbWidth, &fbHeight);
+        initPostProcessQuad();
+        createPostProcessFBOs(fbWidth, fbHeight);
         setWindowCallbacks();
+        initImGui();
     } catch (const std::exception& e) {
         std::cerr << e.what() << std::endl;
         cleanup();
         return EXIT_FAILURE;
     }
 
-    glfwSetInputMode(myWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    cursorDisabled = !showUI;
+    glfwSetInputMode(myWindow.getWindow(), GLFW_CURSOR, cursorDisabled ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
     ignoreMouseUntil = glfwGetTime() + 0.5;
 
     std::cout << "WASD: move | mouse: look | Shift: boost / handbrake | Tab: capture/release mouse | Space: pause cars\n"
               << "C: drive mode (WASD drive, Shift handbrake) | V: chase camera | R: reset car | B: switch car\n"
               << "P: camera tour | 1/2/3: solid/wire/points | 4: flat/smooth | Z/X: scale car\n"
-              << "K: floodlights | L: car spotlight | F: fog | -/=: fog density | Esc: quit" << std::endl;
+              << "K: floodlights | L: car spotlight | F: fog | -/=: fog density\n"
+              << "O: bloom | [ / ]: exposure | H: UI panel | Esc: quit" << std::endl;
 
     glCheckError();
 
@@ -1626,6 +1997,17 @@ int main(int argc, const char * argv[]) {
 
         updateCamera(deltaTime);
         renderScene(deltaTime);
+
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
+        if (showUI) renderUI();
+        ImGui::Render();
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, fbWidth, fbHeight);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
 
         glfwPollEvents();
         glfwSwapBuffers(myWindow.getWindow());

@@ -21,6 +21,10 @@ namespace gps {
 
 		void Draw(gps::Shader shaderProgram);
 
+		void DrawInstanced(gps::Shader shaderProgram);
+
+		void SetupInstances(const std::vector<glm::mat4>& transforms);
+
     private:
 		// Component meshes - group of objects
         std::vector<gps::Mesh> meshes;

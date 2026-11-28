@@ -5,7 +5,8 @@ in vec3 fNormal;
 in vec2 fTexCoords;
 in vec4 fFragPosLightSpace;
 
-out vec4 fColor;
+layout(location = 0) out vec4 fColor;
+layout(location = 1) out vec4 fBrightColor;
 
 uniform vec3 viewPos;
 uniform vec3 ambientColor;
@@ -104,5 +105,7 @@ void main() {
         color = mix(color, fogColor, fogAmount);
     }
 
-    fColor = vec4(min(color, vec3(1.0)), 1.0);
+    fColor = vec4(color, 1.0);
+    float brightness = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    fBrightColor = vec4(color * smoothstep(0.8, 1.6, brightness), 1.0);
 }
