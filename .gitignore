@@ -3,3 +3,4 @@ opengl_app
 *.o
 *.blend
 models/f1_circuit/polyhaven_downloads/
+imgui.ini

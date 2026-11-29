@@ -167,6 +167,13 @@ struct CarState {
     float roll = 0.0f;
     float pitch = 0.0f;
     float scale = 1.0f;
+    float aiLane = 0.0f;
+    float overtakeTimer = 0.0f;
+    float overtakeLane = 0.0f;
+    int overtakeTarget = -1;
+    float defendTimer = 0.0f;
+    float defendCooldown = 0.0f;
+    float defendLane = 0.0f;
     float reverseHoldTime = 0.0f;
     bool reverseArmed = false;
     bool manual = false;
@@ -707,30 +714,110 @@ void updateCars(float dt) {
 
     float wheelbase = std::max(0.1f, std::abs(coords.wheelCenters[0].x - coords.wheelCenters[2].x));
 
-    for (CarState& state : cars) {
+    for (int i = 0; i < CAR_COUNT; ++i) {
+        CarState& state = cars[i];
         if (state.manual) continue;
 
+        const float laneLimit = 5.0f;
+        float targetLane = 0.0f;  // the racing line: everyone converges on the centre
+        float desiredSpeed = state.cruiseSpeed;
+
+        // Corner speed from the curvature just ahead.
+        glm::vec3 curveForward, curveAhead;
+        lanePoint(state.distance, state.aiLane, &curveForward);
+        lanePoint(state.distance + 7.0f, state.aiLane, &curveAhead);
+        float curvature = wrapAngle(std::atan2(-curveAhead.z, curveAhead.x)
+                                  - std::atan2(-curveForward.z, curveForward.x)) / 7.0f;
+        glm::vec3 farAhead;
+        lanePoint(state.distance + 20.0f, state.aiLane, &farAhead);
+        float farCurvature = wrapAngle(std::atan2(-farAhead.z, farAhead.x)
+                                     - std::atan2(-curveForward.z, curveForward.x)) / 20.0f;
+        float cornering = (15.0f + 2.5f * i) * glm::mix(1.0f, 0.72f, trackWetness);
+        float cornerSpeed = std::sqrt(cornering / std::max(std::abs(curvature), 1e-4f));
+        desiredSpeed = std::min(desiredSpeed, cornerSpeed);
+
+        glm::vec3 selfPos(state.pose[3]);
+        glm::vec3 forward(std::cos(state.yaw), 0.0f, -std::sin(state.yaw));
+        glm::vec3 right(std::sin(state.yaw), 0.0f, std::cos(state.yaw));
+        float aheadGap = 1e9f, aheadLat = 0.0f, aheadSpeed = 0.0f;
+        int aheadIndex = -1;
+        float behindGap = -1e9f, behindLat = 0.0f, behindSpeed = 0.0f;
+
+        for (int j = 0; j < CAR_COUNT; ++j) {
+            if (j == i) continue;
+            glm::vec3 delta = glm::vec3(cars[j].pose[3]) - selfPos;
+            float gap = glm::dot(delta, forward);
+            float lat = glm::dot(delta, right);
+            if (std::abs(lat) > 6.0f || std::abs(gap) > 45.0f) continue;
+            if (gap > 0.0f && gap < aheadGap) { aheadGap = gap; aheadLat = lat; aheadSpeed = cars[j].speed; aheadIndex = j; }
+            if (gap < 0.0f && gap > behindGap) { behindGap = gap; behindLat = lat; behindSpeed = cars[j].speed; }
+        }
+
+        // Overtake: commit to a side early, hold it until the pass is done.
+        state.overtakeTimer = std::max(0.0f, state.overtakeTimer - dt);
+        if (state.overtakeTimer > 0.0f) {
+            targetLane = state.overtakeLane;
+            desiredSpeed = std::max(desiredSpeed, std::min(cornerSpeed, state.cruiseSpeed + 4.0f));
+            if (state.overtakeTarget >= 0) {
+                float passedGap = glm::dot(glm::vec3(cars[state.overtakeTarget].pose[3]) - selfPos, forward);
+                if (passedGap < -5.0f || passedGap > 35.0f) state.overtakeTimer = 0.0f;
+            }
+        } else if (aheadGap < 30.0f && std::abs(aheadLat) < 2.2f && aheadSpeed < desiredSpeed - 0.4f) {
+            float otherLane = glm::clamp(state.aiLane + aheadLat, -laneLimit, laneLimit);
+            float side = std::abs(farCurvature) > 0.002f ? (farCurvature > 0.0f ? -1.0f : 1.0f)
+                                                         : (otherLane <= 0.0f ? 1.0f : -1.0f);
+            float passLane = otherLane + side * 3.4f;
+            if (std::abs(passLane) > laneLimit) passLane = otherLane - side * 3.4f;
+            state.overtakeLane = glm::clamp(passLane, -laneLimit, laneLimit);
+            state.overtakeTimer = 8.0f;
+            state.overtakeTarget = aheadIndex;
+            targetLane = state.overtakeLane;
+            desiredSpeed = std::max(desiredSpeed, std::min(cornerSpeed, state.cruiseSpeed + 4.0f));
+        }
+
+        // Defend: one move to cover the line of a car closing behind, then hold it.
+        state.defendTimer = std::max(0.0f, state.defendTimer - dt);
+        state.defendCooldown = std::max(0.0f, state.defendCooldown - dt);
+        if (state.overtakeTimer <= 0.0f) {  // never abort a committed pass to defend
+            if (state.defendTimer > 0.0f) {
+                targetLane = state.defendLane;
+            } else if (behindGap > -25.0f && std::abs(behindLat) < 3.0f && behindSpeed > state.speed + 1.0f
+                       && state.defendCooldown <= 0.0f && aheadGap > 12.0f && std::abs(farCurvature) > 0.002f) {
+                state.defendTimer = 2.0f;
+                state.defendCooldown = 7.0f;
+                // Cover the inside of the next corner, the line the attacker wants.
+                state.defendLane = glm::clamp((farCurvature > 0.0f ? -3.0f : 3.0f), -laneLimit, laneLimit);
+                targetLane = state.defendLane;
+            }
+        }
+
+        // Never drive through the car directly ahead.
+        if (aheadGap < 10.0f && std::abs(aheadLat) < 2.0f)
+            desiredSpeed = std::min(desiredSpeed, std::max(aheadSpeed - 2.0f, 0.0f));
+
         if (carsMoving) {
-            state.speed += (state.cruiseSpeed - state.speed) * (1.0f - std::exp(-1.5f * dt));
+            float rate = desiredSpeed > state.speed ? 1.5f : 3.5f;
+            state.speed += (desiredSpeed - state.speed) * (1.0f - std::exp(-rate * dt));
+            state.aiLane += glm::clamp(targetLane - state.aiLane, -2.8f * dt, 2.8f * dt);
             state.laneNudge *= std::exp(-1.4f * dt);
             float travelled = state.speed * dt;
             state.distance = std::fmod(state.distance + travelled, lapLength);
             state.wheelSpin = std::fmod(state.wheelSpin - travelled / WHEEL_RADIUS, 2.0f * 3.14159265f);
         }
 
-        float effectiveLane = glm::clamp(state.laneOffset + state.laneNudge, -5.5f, 5.5f);
-        glm::vec3 forward;
-        glm::vec3 position = lanePoint(state.distance, effectiveLane, &forward);
-        float heading = std::atan2(-forward.z, forward.x);
+        float effectiveLane = glm::clamp(state.aiLane + state.laneNudge, -5.5f, 5.5f);
+        glm::vec3 forwardNow;
+        glm::vec3 position = lanePoint(state.distance, effectiveLane, &forwardNow);
+        float heading = std::atan2(-forwardNow.z, forwardNow.x);
 
         const float lookahead = 3.0f * state.scale;
         glm::vec3 aheadForward;
         lanePoint(state.distance + lookahead, effectiveLane, &aheadForward);
         float yawDelta = wrapAngle(std::atan2(-aheadForward.z, aheadForward.x) - heading);
-        float curvature = yawDelta / lookahead;
+        float pathCurvature = yawDelta / lookahead;
 
-        float steerTarget = glm::clamp(std::atan(wheelbase * state.scale * curvature), -0.45f, 0.45f);
-        float rollTarget = glm::clamp(curvature * state.speed * state.speed * 0.00025f, -0.05f, 0.05f);
+        float steerTarget = glm::clamp(std::atan(wheelbase * state.scale * pathCurvature), -0.45f, 0.45f);
+        float rollTarget = glm::clamp(pathCurvature * state.speed * state.speed * 0.00025f, -0.05f, 0.05f);
 
         float responseDt = carsMoving ? dt : 0.0f;
         state.steerAngle += (steerTarget - state.steerAngle) * (1.0f - std::exp(-10.0f * responseDt));
@@ -1032,6 +1119,11 @@ void resetFocusedCar() {
     state.yaw = std::atan2(-forward.z, forward.x);
     state.speed = state.manual ? 0.0f : state.cruiseSpeed;
     state.laneNudge = 0.0f;
+    state.aiLane = lane;
+    state.overtakeTimer = 0.0f;
+    state.overtakeTarget = -1;
+    state.defendTimer = 0.0f;
+    state.defendCooldown = 0.0f;
     state.velocity = glm::vec3(0.0f);
     state.steerAngle = 0.0f;
     state.roll = 0.0f;
@@ -1095,6 +1187,7 @@ void initCars() {
         state.speed = CAR_SETUPS[i].speed;
         state.cruiseSpeed = CAR_SETUPS[i].speed;
         state.laneOffset = CAR_SETUPS[i].laneOffset;
+        state.aiLane = CAR_SETUPS[i].laneOffset;
         state.distance = CAR_SETUPS[i].gridOffset;
         state.accentColor = CAR_SETUPS[i].accentColor;
         state.accentMix = i == 0 ? 0.0f : 0.65f;
