@@ -92,6 +92,7 @@ gps::Window myWindow;
 gps::Shader sceneShader;
 gps::Shader depthShader;
 gps::Shader rainShader;
+gps::Shader rainParticleShader;
 gps::Shader skyboxShader;
 gps::Camera myCamera(glm::vec3(26.0f, 4.0f, 46.0f), glm::vec3(0.0f, 1.0f, 40.0f), glm::vec3(0.0f, 1.0f, 0.0f));
 
@@ -121,12 +122,20 @@ GLint lightSpaceMatrixLoc;
 GLint fogColorLoc;
 GLint fogDensityLoc;
 GLint fogEnabledLoc;
+GLint wetnessLoc;
 GLint depthModelLoc;
 GLint depthLightSpaceLoc;
 GLint rainViewProjectionLoc;
 GLint skyboxProjectionLoc;
 GLint skyboxViewLoc;
-GLint skyboxSamplerLoc;
+GLint skySunDirLoc;
+GLint skyMoonDirLoc;
+GLint skyHorizonLoc;
+GLint skyMoonColorLoc;
+GLint skyTimeLoc;
+GLint skyCloudTimeLoc;
+GLint skyStarRotationLoc;
+GLint skyPollutionLoc;
 
 const int CAR_COUNT = 4;
 
@@ -197,8 +206,15 @@ std::vector<glm::vec3> splineTangents;
 std::vector<float> splineArc;
 float lapLength = 0.0f;
 
-const glm::vec3 moonDirection = glm::normalize(glm::vec3(0.25f, -0.9f, 0.2f));
+glm::vec3 moonDirection = glm::normalize(glm::vec3(0.25f, -0.9f, 0.2f));
+glm::vec3 moonDirToSky = -moonDirection;
+glm::vec3 sunDirection = glm::normalize(glm::vec3(0.0f, -1.0f, 0.0f));
 const glm::vec3 moonColor(0.55f, 0.62f, 0.85f);
+float skyTime = 0.5f;                 // hours, 0..24 (0.5 = night, matching the original lighting)
+bool skyAnimated = false;
+float skyTimeScale = 0.08f;           // hours per second when animated
+float dayFactor = 0.0f;
+float cloudTime = 0.0f;
 const glm::vec3 fogColor(0.004f, 0.008f, 0.02f);
 float fogDensity = 0.0022f;
 bool fogEnabled = true;
@@ -236,10 +252,26 @@ GLuint rainVAO = 0;
 GLuint rainVBO = 0;
 GLuint skyboxVAO = 0;
 GLuint skyboxVBO = 0;
-GLuint skyboxTexture = 0;
 std::vector<glm::vec3> rainDrops;
 std::vector<float> rainSpeeds;
 std::vector<float> rainVertices;
+
+// Rain interaction: splashes, tire spray and track wetness.
+const int MAX_RAIN_PARTICLES = 1200;
+struct RainParticle {
+    glm::vec3 position{0.0f};
+    glm::vec3 velocity{0.0f};
+    float life = 0.0f;
+    float maxLife = 1.0f;
+    float size = 0.3f;
+    float kind = 0.0f; // 0 = splash, 1 = tire spray
+};
+std::vector<RainParticle> rainParticles;
+int rainParticleCursor = 0;
+std::array<float, CAR_COUNT> sprayAccumulator{};
+GLuint rainParticleVAO = 0;
+GLuint rainParticleVBO = 0;
+GLint rainParticleViewProjectionLoc = -1;
 std::mt19937 rng(2024);
 std::uniform_real_distribution<float> random01(0.0f, 1.0f);
 
@@ -266,6 +298,7 @@ bool rainEnabled = true;
 bool flatShading = false;
 GLenum polygonMode = GL_FILL;
 bool showUI = true;
+float trackWetness = 0.0f;
 
 void enterDriveMode();
 void exitDriveMode();
@@ -387,6 +420,10 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
             break;
         case GLFW_KEY_V:
             toggleChaseCamera();
+            break;
+        case GLFW_KEY_T:
+            skyTime = skyTime < 5.0f ? 6.2f : (skyTime < 10.0f ? 12.0f : (skyTime < 16.0f ? 18.3f : 0.5f));
+            std::cout << "Sky time: " << skyTime << " h" << std::endl;
             break;
         case GLFW_KEY_B:
             if (driveMode) {
@@ -1098,6 +1135,58 @@ void initModels() {
     }
 }
 
+glm::vec3 currentLightDirection() {
+    return dayFactor > 0.05f ? glm::normalize(-sunDirection) : moonDirection;
+}
+
+glm::vec3 currentFogColor() {
+    return glm::mix(fogColor, glm::vec3(0.42f, 0.52f, 0.68f), dayFactor * 0.75f);
+}
+
+void updateSky(float dt) {
+    if (skyAnimated) {
+        skyTime = std::fmod(skyTime + dt * skyTimeScale, 24.0f);
+        if (skyTime < 0.0f) skyTime += 24.0f;
+    }
+    cloudTime += dt * 0.01f;
+
+    const float twoPi = 2.0f * 3.14159265f;
+    float angle = (skyTime - 6.0f) / 24.0f * twoPi;
+    float elevation = std::sin(angle);
+    float horizontal = std::cos(angle);
+    float azimuth = angle + 0.6f;
+    sunDirection = glm::normalize(glm::vec3(std::cos(azimuth) * horizontal, elevation,
+                                            std::sin(azimuth) * horizontal));
+    moonDirToSky = glm::normalize(-sunDirection + glm::vec3(-0.16f, 0.0f, -0.30f));
+    moonDirection = -moonDirToSky;
+    dayFactor = glm::smoothstep(-0.08f, 0.22f, sunDirection.y);
+}
+
+void updateLightSpaceMatrix() {
+    const glm::vec3 circuitMin(-230.0f, 0.0f, -150.0f);
+    const glm::vec3 circuitMax(240.0f, 40.0f, 90.0f);
+    const glm::vec3 center = (circuitMin + circuitMax) * 0.5f;
+    glm::vec3 lightDirection = currentLightDirection();
+    glm::vec3 up = std::abs(glm::dot(lightDirection, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.98f
+        ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+    glm::mat4 lightView = glm::lookAt(center - lightDirection * 300.0f, center, up);
+
+    glm::vec3 lightMin(std::numeric_limits<float>::max());
+    glm::vec3 lightMax(-std::numeric_limits<float>::max());
+    for (int i = 0; i < 8; ++i) {
+        glm::vec3 corner((i & 1) ? circuitMax.x : circuitMin.x,
+                         (i & 2) ? circuitMax.y : circuitMin.y,
+                         (i & 4) ? circuitMax.z : circuitMin.z);
+        glm::vec3 lightCorner = glm::vec3(lightView * glm::vec4(corner, 1.0f));
+        lightMin = glm::min(lightMin, lightCorner);
+        lightMax = glm::max(lightMax, lightCorner);
+    }
+
+    lightSpaceMatrix = glm::ortho(lightMin.x - 2.0f, lightMax.x + 2.0f,
+                                  lightMin.y - 2.0f, lightMax.y + 2.0f,
+                                  -lightMax.z - 2.0f, -lightMin.z + 2.0f) * lightView;
+}
+
 void initShadowResources() {
     glGenFramebuffers(1, &shadowFBO);
     glGenTextures(1, &shadowMap);
@@ -1121,25 +1210,7 @@ void initShadowResources() {
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    const glm::vec3 circuitMin(-230.0f, 0.0f, -150.0f);
-    const glm::vec3 circuitMax(240.0f, 40.0f, 90.0f);
-    const glm::vec3 center = (circuitMin + circuitMax) * 0.5f;
-    glm::mat4 lightView = glm::lookAt(center - moonDirection * 300.0f, center, glm::vec3(0.0f, 1.0f, 0.0f));
-
-    glm::vec3 lightMin(std::numeric_limits<float>::max());
-    glm::vec3 lightMax(-std::numeric_limits<float>::max());
-    for (int i = 0; i < 8; ++i) {
-        glm::vec3 corner((i & 1) ? circuitMax.x : circuitMin.x,
-                         (i & 2) ? circuitMax.y : circuitMin.y,
-                         (i & 4) ? circuitMax.z : circuitMin.z);
-        glm::vec3 lightCorner = glm::vec3(lightView * glm::vec4(corner, 1.0f));
-        lightMin = glm::min(lightMin, lightCorner);
-        lightMax = glm::max(lightMax, lightCorner);
-    }
-
-    lightSpaceMatrix = glm::ortho(lightMin.x - 2.0f, lightMax.x + 2.0f,
-                                  lightMin.y - 2.0f, lightMax.y + 2.0f,
-                                  -lightMax.z - 2.0f, -lightMin.z + 2.0f) * lightView;
+    updateLightSpaceMatrix();
 
     depthShader.useShaderProgram();
     depthLightSpaceLoc = glGetUniformLocation(depthShader.shaderProgram, "lightSpaceMatrix");
@@ -1169,94 +1240,88 @@ void initRain() {
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
     glBindVertexArray(0);
+
+    rainParticles.assign(MAX_RAIN_PARTICLES, RainParticle{});
+    glGenVertexArrays(1, &rainParticleVAO);
+    glGenBuffers(1, &rainParticleVBO);
+    glBindVertexArray(rainParticleVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, rainParticleVBO);
+    glBufferData(GL_ARRAY_BUFFER, MAX_RAIN_PARTICLES * 6 * sizeof(float), nullptr, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(4 * sizeof(float)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(5 * sizeof(float)));
+    glBindVertexArray(0);
 }
 
-float linearToSrgb(float value) {
-    return value <= 0.0031308f ? 12.92f * value : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
+void spawnRainParticle(const glm::vec3& position, const glm::vec3& velocity,
+                       float life, float size, float kind) {
+    if (rainParticles.empty()) return;
+    RainParticle& particle = rainParticles[rainParticleCursor];
+    rainParticleCursor = (rainParticleCursor + 1) % (int)rainParticles.size();
+    particle.position = position;
+    particle.velocity = velocity;
+    particle.life = life;
+    particle.maxLife = life;
+    particle.size = size;
+    particle.kind = kind;
 }
 
-unsigned char srgbByte(float linear) {
-    return (unsigned char)std::clamp(linearToSrgb(linear) * 255.0f + 0.5f, 0.0f, 255.0f);
-}
+void updateRainParticles(float dt) {
+    float wetTarget = rainEnabled ? 1.0f : 0.0f;
+    trackWetness += (wetTarget - trackWetness) * (1.0f - std::exp(-0.12f * dt));
 
-glm::vec3 cubeFaceDirection(int face, float u, float v) {
-    float s = 2.0f * u - 1.0f;
-    float t = 2.0f * v - 1.0f;
-    switch (face) {
-        case 0: return {1.0f, -t, -s};
-        case 1: return {-1.0f, -t, s};
-        case 2: return {s, 1.0f, t};
-        case 3: return {s, -1.0f, -t};
-        case 4: return {s, -t, 1.0f};
-        default: return {-s, -t, -1.0f};
+    for (RainParticle& particle : rainParticles) {
+        if (particle.life <= 0.0f) continue;
+        particle.life -= dt;
+        if (particle.life <= 0.0f) continue;
+        particle.velocity.y -= 9.81f * dt;
+        particle.velocity *= std::exp(-1.2f * dt);
+        particle.position += particle.velocity * dt;
+        if (particle.position.y < 0.02f) {
+            particle.position.y = 0.02f;
+            particle.velocity.y = std::abs(particle.velocity.y) * 0.15f;
+            particle.velocity.x *= 0.7f;
+            particle.velocity.z *= 0.7f;
+        }
+    }
+
+    if (!rainEnabled || !carsMoving) {
+        sprayAccumulator.fill(0.0f);
+        return;
+    }
+
+    for (int c = 0; c < CAR_COUNT; ++c) {
+        CarState& state = cars[c];
+        float speed = std::abs(state.speed);
+        if (speed < 8.3f) {
+            sprayAccumulator[c] = 0.0f;
+            continue;
+        }
+        sprayAccumulator[c] += dt * (speed - 8.0f) * 1.5f;
+        int guard = 0;
+        while (sprayAccumulator[c] >= 1.0f && guard++ < 8) {
+            sprayAccumulator[c] -= 1.0f;
+            int wheel = random01(rng) < 0.5f ? 2 : 3;
+            glm::vec3 wheelPosition(state.wheelTransforms[wheel][3]);
+            glm::vec3 forwardVec = glm::normalize(glm::vec3(state.renderPose[0][0], 0.0f, state.renderPose[0][2]));
+            glm::vec3 rightVec = glm::normalize(glm::vec3(state.renderPose[2][0], 0.0f, state.renderPose[2][2]));
+            float side = (wheel == 2) ? -1.0f : 1.0f;
+            glm::vec3 velocity = -forwardVec * (2.0f + speed * 0.12f)
+                               + rightVec * side * (0.5f + random01(rng) * 1.6f)
+                               + glm::vec3(0.0f, 1.4f + random01(rng) * 1.6f, 0.0f);
+            spawnRainParticle(wheelPosition + glm::vec3(0.0f, 0.15f, 0.0f) + rightVec * (side * 0.18f),
+                              velocity, 0.45f + random01(rng) * 0.35f,
+                              0.35f + random01(rng) * 0.4f, 1.0f);
+        }
     }
 }
 
 void initSkybox() {
-    const int size = 512;
-    const glm::vec3 zenith(0.0008f, 0.0018f, 0.0075f);
-    const glm::vec3 moonDir = -moonDirection;
-    std::vector<unsigned char> pixels(size * size * 3);
-
-    glGenTextures(1, &skyboxTexture);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, skyboxTexture);
-
-    for (int face = 0; face < 6; ++face) {
-        std::mt19937 starRng(1000 + face);
-        std::uniform_real_distribution<float> unit(0.0f, 1.0f);
-
-        for (int y = 0; y < size; ++y) {
-            for (int x = 0; x < size; ++x) {
-                glm::vec3 dir = glm::normalize(cubeFaceDirection(face, (x + 0.5f) / size, (y + 0.5f) / size));
-                glm::vec3 color = dir.y > 0.0f
-                    ? glm::mix(fogColor, zenith, std::pow(dir.y, 0.45f))
-                    : fogColor;
-                float moon = glm::dot(dir, moonDir);
-                color += glm::vec3(0.10f, 0.11f, 0.14f) * std::pow(std::max(moon, 0.0f), 180.0f);
-                if (moon > 0.9996f) color = glm::vec3(1.0f, 1.02f, 1.08f);
-
-                size_t index = (y * size + x) * 3;
-                pixels[index + 0] = srgbByte(color.r);
-                pixels[index + 1] = srgbByte(color.g);
-                pixels[index + 2] = srgbByte(color.b);
-            }
-        }
-
-        for (int star = 0; star < 260; ++star) {
-            float su = unit(starRng);
-            float sv = unit(starRng);
-            glm::vec3 dir = glm::normalize(cubeFaceDirection(face, su, sv));
-            if (dir.y < 0.04f || glm::dot(dir, moonDir) > 0.9995f) continue;
-
-            int sx = std::min(size - 1, (int)(su * size));
-            int sy = std::min(size - 1, (int)(sv * size));
-            float brightness = 0.35f + 0.65f * unit(starRng);
-            auto plot = [&](int px, int py, float scale) {
-                if (px < 0 || px >= size || py < 0 || py >= size) return;
-                size_t index = (py * size + px) * 3;
-                unsigned char value = (unsigned char)(std::clamp(brightness * scale, 0.0f, 1.0f) * 255.0f);
-                pixels[index + 0] = std::max(pixels[index + 0], (unsigned char)(value * 0.9f));
-                pixels[index + 1] = std::max(pixels[index + 1], (unsigned char)(value * 0.95f));
-                pixels[index + 2] = std::max(pixels[index + 2], value);
-            };
-            plot(sx, sy, 1.0f);
-            plot(sx - 1, sy, 0.3f);
-            plot(sx + 1, sy, 0.3f);
-            plot(sx, sy - 1, 0.3f);
-            plot(sx, sy + 1, 0.3f);
-        }
-
-        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_SRGB8, size, size, 0,
-                     GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
-    }
-
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
-
     const float vertices[] = {
         -1, -1, -1,  1, -1, -1,  1,  1, -1,  1,  1, -1, -1,  1, -1, -1, -1, -1,
         -1, -1,  1,  1, -1,  1,  1,  1,  1,  1,  1,  1, -1,  1,  1, -1, -1,  1,
@@ -1278,8 +1343,14 @@ void initSkybox() {
     skyboxShader.useShaderProgram();
     skyboxProjectionLoc = glGetUniformLocation(skyboxShader.shaderProgram, "projection");
     skyboxViewLoc = glGetUniformLocation(skyboxShader.shaderProgram, "view");
-    skyboxSamplerLoc = glGetUniformLocation(skyboxShader.shaderProgram, "skybox");
-    glUniform1i(skyboxSamplerLoc, 9);
+    skySunDirLoc = glGetUniformLocation(skyboxShader.shaderProgram, "sunDir");
+    skyMoonDirLoc = glGetUniformLocation(skyboxShader.shaderProgram, "moonDir");
+    skyHorizonLoc = glGetUniformLocation(skyboxShader.shaderProgram, "horizonColor");
+    skyMoonColorLoc = glGetUniformLocation(skyboxShader.shaderProgram, "moonColor");
+    skyTimeLoc = glGetUniformLocation(skyboxShader.shaderProgram, "time");
+    skyCloudTimeLoc = glGetUniformLocation(skyboxShader.shaderProgram, "cloudTime");
+    skyStarRotationLoc = glGetUniformLocation(skyboxShader.shaderProgram, "starRotation");
+    skyPollutionLoc = glGetUniformLocation(skyboxShader.shaderProgram, "lightPollution");
 }
 
 void drawFullscreenQuad() {
@@ -1422,7 +1493,8 @@ void postProcess() {
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_FRAMEBUFFER_SRGB);
     glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
-    glClearColor(fogColor.r, fogColor.g, fogColor.b, 1.0f);
+    glm::vec3 clearColor = currentFogColor();
+    glClearColor(clearColor.r, clearColor.g, clearColor.b, 1.0f);
 }
 
 void renderSkybox() {
@@ -1435,13 +1507,19 @@ void renderSkybox() {
     glm::mat4 skyboxView = glm::mat4(glm::mat3(view));
     glUniformMatrix4fv(skyboxProjectionLoc, 1, GL_FALSE, glm::value_ptr(projection));
     glUniformMatrix4fv(skyboxViewLoc, 1, GL_FALSE, glm::value_ptr(skyboxView));
+    glUniform3fv(skySunDirLoc, 1, glm::value_ptr(sunDirection));
+    glUniform3fv(skyMoonDirLoc, 1, glm::value_ptr(moonDirToSky));
+    glm::vec3 horizon = currentFogColor();
+    glUniform3fv(skyHorizonLoc, 1, glm::value_ptr(horizon));
+    glUniform3fv(skyMoonColorLoc, 1, glm::value_ptr(moonColor));
+    glUniform1f(skyTimeLoc, (float)glfwGetTime());
+    glUniform1f(skyCloudTimeLoc, cloudTime);
+    glUniform1f(skyStarRotationLoc, skyTime / 24.0f * 6.2831853f);
+    glUniform1f(skyPollutionLoc, 1.0f);
 
-    glActiveTexture(GL_TEXTURE9);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, skyboxTexture);
     glBindVertexArray(skyboxVAO);
     glDrawArrays(GL_TRIANGLES, 0, 36);
     glBindVertexArray(0);
-    glActiveTexture(GL_TEXTURE0);
 
     glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
     glEnable(GL_CULL_FACE);
@@ -1468,6 +1546,18 @@ void updateRain(float dt) {
         drop.x += wind.x * dt * 0.5f;
         drop.z += wind.z * dt * 0.5f;
         bool outOfRange = std::abs(drop.x - cam.x) > 55.0f || std::abs(drop.z - cam.z) > 55.0f;
+        if (drop.y <= 0.0f) {
+            float dx = drop.x - cam.x;
+            float dz = drop.z - cam.z;
+            if (dx * dx + dz * dz < 30.0f * 30.0f && random01(rng) < 0.18f) {
+                spawnRainParticle(glm::vec3(drop.x, 0.03f, drop.z),
+                                  glm::vec3((random01(rng) - 0.5f) * 1.2f,
+                                            0.6f + random01(rng) * 1.0f,
+                                            (random01(rng) - 0.5f) * 1.2f),
+                                  0.16f + random01(rng) * 0.12f,
+                                  0.10f + random01(rng) * 0.14f, 0.0f);
+            }
+        }
         if (drop.y <= 0.0f || outOfRange) {
             drop = glm::vec3(cam.x + (random01(rng) * 2.0f - 1.0f) * 55.0f,
                              20.0f + random01(rng) * 45.0f,
@@ -1553,6 +1643,12 @@ void renderUI() {
     ImGui::SliderFloat("Exposure", &exposure, 0.2f, 4.0f, "%.2f");
     ImGui::Checkbox("Bloom", &bloomEnabled);
     ImGui::SliderFloat("Bloom strength", &bloomStrength, 0.0f, 3.0f, "%.2f");
+    ImGui::SliderFloat("Sky time", &skyTime, 0.0f, 24.0f, "%.2f h");
+    ImGui::Checkbox("Animate sky", &skyAnimated);
+    ImGui::Separator();
+
+    ImGui::TextUnformatted("Driving");
+    ImGui::Text("Wetness: %.2f", trackWetness);
     ImGui::Separator();
 
     ImGui::TextUnformatted("Animations & Camera");
@@ -1590,6 +1686,7 @@ void initShaders() {
     sceneShader.loadShader("shaders/scene.vert", "shaders/scene.frag");
     depthShader.loadShader("shaders/depth.vert", "shaders/depth.frag");
     rainShader.loadShader("shaders/rain.vert", "shaders/rain.frag");
+    rainParticleShader.loadShader("shaders/particles.vert", "shaders/particles.frag");
     skyboxShader.loadShader("shaders/skybox.vert", "shaders/skybox.frag");
     blurShader.loadShader("shaders/blur.vert", "shaders/blur.frag");
     postShader.loadShader("shaders/postprocess.vert", "shaders/postprocess.frag");
@@ -1622,6 +1719,7 @@ void initUniforms() {
     fogColorLoc = glGetUniformLocation(program, "fogColor");
     fogDensityLoc = glGetUniformLocation(program, "fogDensity");
     fogEnabledLoc = glGetUniformLocation(program, "fogEnabled");
+    wetnessLoc = glGetUniformLocation(program, "wetness");
     sceneUseInstancingLoc = glGetUniformLocation(program, "useInstancing");
 
     glm::vec3 ambientColor(0.05f, 0.06f, 0.09f);
@@ -1638,6 +1736,9 @@ void initUniforms() {
 
     rainShader.useShaderProgram();
     rainViewProjectionLoc = glGetUniformLocation(rainShader.shaderProgram, "viewProjection");
+
+    rainParticleShader.useShaderProgram();
+    rainParticleViewProjectionLoc = glGetUniformLocation(rainParticleShader.shaderProgram, "viewProjection");
 
     blurShader.useShaderProgram();
     blurImageLoc = glGetUniformLocation(blurShader.shaderProgram, "image");
@@ -1769,8 +1870,15 @@ void updateCamera(float dt) {
 }
 
 void setLightUniforms() {
-    glm::vec3 dirColor = moonEnabled ? moonColor : glm::vec3(0.0f);
+    glm::vec3 lightDirection = currentLightDirection();
+    glm::vec3 nightColor = moonColor;
+    glm::vec3 dayColor = glm::vec3(1.0f, 0.94f, 0.82f) * 2.2f;
+    glm::vec3 dirColor = glm::mix(nightColor, dayColor, dayFactor);
+    if (!moonEnabled) dirColor = glm::vec3(0.0f);
+    glUniform3fv(dirLightDirectionLoc, 1, glm::value_ptr(lightDirection));
     glUniform3fv(dirLightColorLoc, 1, glm::value_ptr(dirColor));
+    glm::vec3 ambient = glm::mix(glm::vec3(0.05f, 0.06f, 0.09f), glm::vec3(0.24f, 0.27f, 0.33f), dayFactor);
+    glUniform3fv(ambientColorLoc, 1, glm::value_ptr(ambient));
 
     glm::vec3 pointPositions[MAX_POINT_LIGHTS];
     glm::vec3 pointColors[MAX_POINT_LIGHTS];
@@ -1863,7 +1971,47 @@ void renderRain() {
     glBindVertexArray(0);
 }
 
+void renderRainParticles() {
+    static std::vector<float> data;
+    data.clear();
+    data.reserve(MAX_RAIN_PARTICLES * 6);
+
+    for (const RainParticle& particle : rainParticles) {
+        if (particle.life <= 0.0f) continue;
+        float lifeRatio = glm::clamp(particle.life / std::max(particle.maxLife, 0.001f), 0.0f, 1.0f);
+        data.push_back(particle.position.x);
+        data.push_back(particle.position.y);
+        data.push_back(particle.position.z);
+        data.push_back(particle.size);
+        data.push_back(lifeRatio);
+        data.push_back(particle.kind);
+    }
+
+    if (data.empty()) return;
+    int count = (int)(data.size() / 6);
+
+    rainParticleShader.useShaderProgram();
+    glm::mat4 viewProjection = projection * view;
+    glUniformMatrix4fv(rainParticleViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(viewProjection));
+
+    glBindVertexArray(rainParticleVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, rainParticleVBO);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(data.size() * sizeof(float)), data.data(), GL_STREAM_DRAW);
+
+    glEnable(GL_PROGRAM_POINT_SIZE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glDepthMask(GL_FALSE);
+    glDrawArrays(GL_POINTS, 0, count);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_PROGRAM_POINT_SIZE);
+    glBindVertexArray(0);
+}
+
 void renderScene(float dt) {
+    updateSky(dt);
+    updateLightSpaceMatrix();
     renderShadowPass();
 
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO);
@@ -1877,6 +2025,9 @@ void renderScene(float dt) {
     glUniformMatrix4fv(lightSpaceMatrixLoc, 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
     glUniform1f(fogDensityLoc, fogDensity);
     glUniform1i(fogEnabledLoc, fogEnabled ? 1 : 0);
+    glm::vec3 sceneFog = currentFogColor();
+    glUniform3fv(fogColorLoc, 1, glm::value_ptr(sceneFog));
+    glUniform1f(wetnessLoc, trackWetness);
     setLightUniforms();
 
     glActiveTexture(GL_TEXTURE8);
@@ -1931,6 +2082,8 @@ void renderScene(float dt) {
         updateRain(dt);
         renderRain();
     }
+    updateRainParticles(dt);
+    renderRainParticles();
 
     postProcess();
 }
@@ -1969,7 +2122,7 @@ int main(int argc, const char * argv[]) {
               << "C: drive mode (WASD drive, Shift handbrake) | V: chase camera | R: reset car | B: switch car\n"
               << "P: camera tour | 1/2/3: solid/wire/points | 4: flat/smooth | Z/X: scale car\n"
               << "K: floodlights | L: car spotlight | F: fog | -/=: fog density\n"
-              << "O: bloom | [ / ]: exposure | H: UI panel | Esc: quit" << std::endl;
+              << "O: bloom | [ / ]: exposure | T: sky time | H: UI panel | Esc: quit" << std::endl;
 
     glCheckError();
 

@@ -34,13 +34,13 @@ uniform bool flatShading;
 uniform vec3 fogColor;
 uniform float fogDensity;
 uniform bool fogEnabled;
-
-const float shininess = 80.0;
+uniform float wetness;
 
 vec3 blinnPhong(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 albedo, vec3 specMask) {
     float diffuse = max(dot(N, L), 0.0);
     vec3 halfVector = normalize(V + L);
-    float specular = pow(max(dot(N, halfVector), 0.0), shininess) * 0.35;
+    float shininess = mix(80.0, 220.0, wetness);
+    float specular = pow(max(dot(N, halfVector), 0.0), shininess) * mix(0.35, 0.95, wetness);
     return (albedo * diffuse + specMask * specular) * lightColor;
 }
 
@@ -75,6 +75,7 @@ void main() {
     }
 
     vec3 albedo = texture(diffuseTexture, fTexCoords).rgb;
+    albedo *= mix(1.0, 0.82, wetness);
     float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
     albedo = mix(albedo, accentColor * (0.35 + 0.65 * luma), accentMix);
     vec3 specMask = texture(specularTexture, fTexCoords).rgb;
