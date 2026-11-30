@@ -35,6 +35,7 @@ uniform vec3 fogColor;
 uniform float fogDensity;
 uniform bool fogEnabled;
 uniform float wetness;
+uniform float parallaxStrength;
 
 vec3 blinnPhong(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 albedo, vec3 specMask) {
     float diffuse = max(dot(N, L), 0.0);
@@ -74,11 +75,27 @@ void main() {
         }
     }
 
-    vec3 albedo = texture(diffuseTexture, fTexCoords).rgb;
+    // shortcut: single-step parallax using the specular map as a pseudo height (no real height
+    // texture). Upgrade to steep parallax / relief with self-shadowing if surfaces need depth.
+    vec2 texCoords = fTexCoords;
+    if (parallaxStrength > 0.0001) {
+        vec3 dp1 = dFdx(fPosition);
+        vec3 dp2 = dFdy(fPosition);
+        vec2 duv1 = dFdx(fTexCoords);
+        vec2 duv2 = dFdy(fTexCoords);
+        vec3 T = normalize(dp1 * duv2.y - dp2 * duv1.y);
+        vec3 B = normalize(-dp1 * duv2.x + dp2 * duv1.x);
+        vec3 Nt = normalize(vec3(dot(N, T), dot(N, B), dot(N, cross(T, B))));
+        vec3 Vt = vec3(dot(V, T), dot(V, B), dot(V, cross(T, B)));
+        float height = texture(specularTexture, fTexCoords).r;
+        texCoords = fTexCoords - (Vt.xy / max(Vt.z, 0.3)) * height * parallaxStrength;
+    }
+
+    vec3 albedo = texture(diffuseTexture, texCoords).rgb;
     albedo *= mix(1.0, 0.82, wetness);
     float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
     albedo = mix(albedo, accentColor * (0.35 + 0.65 * luma), accentMix);
-    vec3 specMask = texture(specularTexture, fTexCoords).rgb;
+    vec3 specMask = texture(specularTexture, texCoords).rgb;
     vec3 color = ambientColor * albedo;
 
     vec3 dirToLight = normalize(-dirLightDirection);

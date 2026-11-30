@@ -231,16 +231,38 @@ GLuint shadowMap = 0;
 
 gps::Shader blurShader;
 gps::Shader postShader;
+gps::Shader ssrShader;
+gps::Shader taaShader;
+gps::Shader volumetricShader;
 bool bloomEnabled = true;
 float bloomStrength = 1.0f;
 float exposure = 1.0f;
+bool ssrEnabled = true;
+bool taaEnabled = true;
+bool lightShaftsEnabled = true;
+bool parallaxEnabled = true;
+float motionBlurStrength = 0.4f;
+float lightShaftStrength = 0.8f;
 int fbWidth = 1280;
 int fbHeight = 800;
 
 GLuint hdrFBO = 0;
 GLuint hdrColorTex = 0;
 GLuint hdrBrightTex = 0;
-GLuint hdrDepthRbo = 0;
+GLuint hdrDepthTex = 0;
+GLuint ssrFBO = 0;
+GLuint ssrTex = 0;
+GLuint taaFBO[2] = {0, 0};
+GLuint taaTex[2] = {0, 0};
+GLuint volFBO = 0;
+GLuint volTex = 0;
+int volWidth = 640;
+int volHeight = 400;
+int taaWrite = 0;
+int taaRead = 0;
+bool taaFirstFrame = true;
+glm::mat4 renderProjection(1.0f);
+glm::mat4 prevViewProjection(1.0f);
 GLuint blurFBO[2] = {0, 0};
 GLuint blurTex[2] = {0, 0};
 GLuint quadVAO = 0;
@@ -251,6 +273,34 @@ GLint postSceneLoc = -1;
 GLint postBloomLoc = -1;
 GLint postExposureLoc = -1;
 GLint postBloomStrengthLoc = -1;
+GLint postShaftLoc = -1;
+GLint postDepthLoc = -1;
+GLint postInvViewProjectionLoc = -1;
+GLint postPrevViewProjectionLoc = -1;
+GLint postMotionBlurLoc = -1;
+GLint postShaftStrengthLoc = -1;
+GLint parallaxStrengthLoc = -1;
+GLint ssrSceneLoc = -1;
+GLint ssrDepthLoc = -1;
+GLint ssrViewProjectionLoc = -1;
+GLint ssrInvViewProjectionLoc = -1;
+GLint ssrViewLoc = -1;
+GLint ssrCameraPosLoc = -1;
+GLint ssrSkyColorLoc = -1;
+GLint ssrWetnessLoc = -1;
+GLint taaCurrentLoc = -1;
+GLint taaHistoryLoc = -1;
+GLint taaDepthLoc = -1;
+GLint taaInvViewProjectionLoc = -1;
+GLint taaPrevViewProjectionLoc = -1;
+GLint taaBlendLoc = -1;
+GLint volDepthLoc = -1;
+GLint volShadowLoc = -1;
+GLint volInvViewProjectionLoc = -1;
+GLint volLightSpaceLoc = -1;
+GLint volCameraPosLoc = -1;
+GLint volLightColorLoc = -1;
+GLint volDensityLoc = -1;
 GLint sceneUseInstancingLoc = -1;
 GLint depthUseInstancingLoc = -1;
 std::vector<glm::mat4> pineInstances;
@@ -1456,16 +1506,38 @@ void destroyPostProcessFBOs() {
     if (hdrFBO) { glDeleteFramebuffers(1, &hdrFBO); hdrFBO = 0; }
     if (hdrColorTex) { glDeleteTextures(1, &hdrColorTex); hdrColorTex = 0; }
     if (hdrBrightTex) { glDeleteTextures(1, &hdrBrightTex); hdrBrightTex = 0; }
-    if (hdrDepthRbo) { glDeleteRenderbuffers(1, &hdrDepthRbo); hdrDepthRbo = 0; }
+    if (hdrDepthTex) { glDeleteTextures(1, &hdrDepthTex); hdrDepthTex = 0; }
+    if (ssrFBO) { glDeleteFramebuffers(1, &ssrFBO); ssrFBO = 0; }
+    if (ssrTex) { glDeleteTextures(1, &ssrTex); ssrTex = 0; }
+    if (volFBO) { glDeleteFramebuffers(1, &volFBO); volFBO = 0; }
+    if (volTex) { glDeleteTextures(1, &volTex); volTex = 0; }
     for (int i = 0; i < 2; ++i) {
+        if (taaFBO[i]) { glDeleteFramebuffers(1, &taaFBO[i]); taaFBO[i] = 0; }
+        if (taaTex[i]) { glDeleteTextures(1, &taaTex[i]); taaTex[i] = 0; }
         if (blurFBO[i]) { glDeleteFramebuffers(1, &blurFBO[i]); blurFBO[i] = 0; }
         if (blurTex[i]) { glDeleteTextures(1, &blurTex[i]); blurTex[i] = 0; }
     }
 }
 
-// shortcut: HDR targets are single-sample (no MSAA); upgrade to multisampled FBO + blit if aliasing shows.
+// shortcut: HDR targets are single-sample (no MSAA); TAA hides most edge aliasing.
 void createPostProcessFBOs(int width, int height) {
     destroyPostProcessFBOs();
+
+    auto makeColorTarget = [](GLuint& fbo, GLuint& tex, int w, int h) {
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            std::cout << "Color framebuffer incomplete" << std::endl;
+        }
+    };
 
     glGenFramebuffers(1, &hdrFBO);
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO);
@@ -1488,10 +1560,14 @@ void createPostProcessFBOs(int width, int height) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, hdrBrightTex, 0);
 
-    glGenRenderbuffers(1, &hdrDepthRbo);
-    glBindRenderbuffer(GL_RENDERBUFFER, hdrDepthRbo);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, hdrDepthRbo);
+    glGenTextures(1, &hdrDepthTex);
+    glBindTexture(GL_TEXTURE_2D, hdrDepthTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, hdrDepthTex, 0);
 
     const GLenum hdrAttachments[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
     glDrawBuffers(2, hdrAttachments);
@@ -1499,22 +1575,23 @@ void createPostProcessFBOs(int width, int height) {
         std::cout << "HDR framebuffer incomplete" << std::endl;
     }
 
+    makeColorTarget(ssrFBO, ssrTex, width, height);
     for (int i = 0; i < 2; ++i) {
-        glGenFramebuffers(1, &blurFBO[i]);
-        glBindFramebuffer(GL_FRAMEBUFFER, blurFBO[i]);
-        glGenTextures(1, &blurTex[i]);
-        glBindTexture(GL_TEXTURE_2D, blurTex[i]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blurTex[i], 0);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            std::cout << "Blur framebuffer " << i << " incomplete" << std::endl;
-        }
+        makeColorTarget(taaFBO[i], taaTex[i], width, height);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    volWidth = std::max(1, width / 2);
+    volHeight = std::max(1, height / 2);
+    makeColorTarget(volFBO, volTex, volWidth, volHeight);
+
+    for (int i = 0; i < 2; ++i) {
+        makeColorTarget(blurFBO[i], blurTex[i], width, height);
     }
 
+    taaWrite = 0;
+    taaRead = 0;
+    taaFirstFrame = true;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
@@ -1541,6 +1618,69 @@ void initPostProcessQuad() {
 
 void postProcess() {
     glDisable(GL_DEPTH_TEST);
+    glm::mat4 currentVP = view * renderProjection;
+    glm::mat4 invVP = glm::inverse(currentVP);
+
+    // Screen-space reflections on the wet surface.
+    glBindFramebuffer(GL_FRAMEBUFFER, ssrFBO);
+    glViewport(0, 0, fbWidth, fbHeight);
+    ssrShader.useShaderProgram();
+    glUniformMatrix4fv(ssrViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(currentVP));
+    glUniformMatrix4fv(ssrInvViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(invVP));
+    glUniformMatrix4fv(ssrViewLoc, 1, GL_FALSE, glm::value_ptr(view));
+    glUniform3fv(ssrSkyColorLoc, 1, glm::value_ptr(currentFogColor()));
+    glUniform3fv(ssrCameraPosLoc, 1, glm::value_ptr(myCamera.getPosition()));
+    glUniform1f(ssrWetnessLoc, ssrEnabled ? glm::mix(0.35f, 1.0f, trackWetness) : 0.0f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, hdrColorTex);
+    glUniform1i(ssrSceneLoc, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, hdrDepthTex);
+    glUniform1i(ssrDepthLoc, 1);
+    drawFullscreenQuad();
+
+    // Temporal accumulation with reprojection and neighbourhood clamp.
+    int write = taaWrite;
+    glBindFramebuffer(GL_FRAMEBUFFER, taaFBO[write]);
+    glViewport(0, 0, fbWidth, fbHeight);
+    taaShader.useShaderProgram();
+    glUniformMatrix4fv(taaInvViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(invVP));
+    glUniformMatrix4fv(taaPrevViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(prevViewProjection));
+    glUniform1f(taaBlendLoc, (taaEnabled && !taaFirstFrame) ? 0.9f : 0.0f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, ssrTex);
+    glUniform1i(taaCurrentLoc, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, taaTex[1 - write]);
+    glUniform1i(taaHistoryLoc, 1);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, hdrDepthTex);
+    glUniform1i(taaDepthLoc, 2);
+    drawFullscreenQuad();
+    taaRead = write;
+    taaWrite = 1 - write;
+    taaFirstFrame = false;
+
+    // Half-resolution light shafts from the shadow map.
+    glBindFramebuffer(GL_FRAMEBUFFER, volFBO);
+    glViewport(0, 0, volWidth, volHeight);
+    volumetricShader.useShaderProgram();
+    glUniformMatrix4fv(volInvViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(invVP));
+    glUniformMatrix4fv(volLightSpaceLoc, 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
+    glUniform3fv(volCameraPosLoc, 1, glm::value_ptr(myCamera.getPosition()));
+    glm::vec3 shaftColor = glm::mix(moonColor, glm::vec3(1.0f, 0.94f, 0.82f) * 2.2f, dayFactor);
+    if (!moonEnabled) shaftColor = glm::vec3(0.0f);
+    glUniform3fv(volLightColorLoc, 1, glm::value_ptr(shaftColor * 0.12f));
+    glUniform1f(volDensityLoc, 0.012f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, hdrDepthTex);
+    glUniform1i(volDepthLoc, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, shadowMap);
+    glUniform1i(volShadowLoc, 1);
+    drawFullscreenQuad();
+
+    // Bloom.
     GLuint bloomSrc = hdrBrightTex;
     for (int iteration = 0; iteration < 2; ++iteration) {
         glBindFramebuffer(GL_FRAMEBUFFER, blurFBO[0]);
@@ -1562,6 +1702,7 @@ void postProcess() {
         bloomSrc = blurTex[1];
     }
 
+    // Final composite: motion blur, shafts, bloom and tone mapping.
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, fbWidth, fbHeight);
     glDisable(GL_FRAMEBUFFER_SRGB);
@@ -1572,12 +1713,22 @@ void postProcess() {
     postShader.useShaderProgram();
     glUniform1f(postExposureLoc, exposure);
     glUniform1f(postBloomStrengthLoc, bloomEnabled ? bloomStrength : 0.0f);
+    glUniform1f(postMotionBlurLoc, motionBlurStrength);
+    glUniform1f(postShaftStrengthLoc, lightShaftsEnabled ? lightShaftStrength : 0.0f);
+    glUniformMatrix4fv(postInvViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(invVP));
+    glUniformMatrix4fv(postPrevViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(prevViewProjection));
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, hdrColorTex);
+    glBindTexture(GL_TEXTURE_2D, taaTex[taaRead]);
     glUniform1i(postSceneLoc, 0);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, bloomSrc);
     glUniform1i(postBloomLoc, 1);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, volTex);
+    glUniform1i(postShaftLoc, 2);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, hdrDepthTex);
+    glUniform1i(postDepthLoc, 3);
     drawFullscreenQuad();
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
@@ -1598,7 +1749,7 @@ void renderSkybox() {
 
     skyboxShader.useShaderProgram();
     glm::mat4 skyboxView = glm::mat4(glm::mat3(view));
-    glUniformMatrix4fv(skyboxProjectionLoc, 1, GL_FALSE, glm::value_ptr(projection));
+    glUniformMatrix4fv(skyboxProjectionLoc, 1, GL_FALSE, glm::value_ptr(renderProjection));
     glUniformMatrix4fv(skyboxViewLoc, 1, GL_FALSE, glm::value_ptr(skyboxView));
     glUniform3fv(skySunDirLoc, 1, glm::value_ptr(sunDirection));
     glUniform3fv(skyMoonDirLoc, 1, glm::value_ptr(moonDirToSky));
@@ -1740,6 +1891,15 @@ void renderUI() {
     ImGui::Checkbox("Animate sky", &skyAnimated);
     ImGui::Separator();
 
+    ImGui::TextUnformatted("Post FX");
+    ImGui::Checkbox("SSR", &ssrEnabled);
+    ImGui::Checkbox("TAA", &taaEnabled);
+    ImGui::SliderFloat("Motion blur", &motionBlurStrength, 0.0f, 1.0f, "%.2f");
+    ImGui::Checkbox("Light shafts", &lightShaftsEnabled);
+    ImGui::SliderFloat("Shaft strength", &lightShaftStrength, 0.0f, 3.0f, "%.2f");
+    ImGui::Checkbox("Parallax", &parallaxEnabled);
+    ImGui::Separator();
+
     ImGui::TextUnformatted("Driving");
     ImGui::Text("Wetness: %.2f", trackWetness);
     ImGui::Separator();
@@ -1782,6 +1942,9 @@ void initShaders() {
     rainParticleShader.loadShader("shaders/particles.vert", "shaders/particles.frag");
     skyboxShader.loadShader("shaders/skybox.vert", "shaders/skybox.frag");
     blurShader.loadShader("shaders/blur.vert", "shaders/blur.frag");
+    ssrShader.loadShader("shaders/postprocess.vert", "shaders/ssr.frag");
+    taaShader.loadShader("shaders/postprocess.vert", "shaders/taa.frag");
+    volumetricShader.loadShader("shaders/postprocess.vert", "shaders/volumetric.frag");
     postShader.loadShader("shaders/postprocess.vert", "shaders/postprocess.frag");
 }
 
@@ -1837,13 +2000,51 @@ void initUniforms() {
     blurImageLoc = glGetUniformLocation(blurShader.shaderProgram, "image");
     blurHorizontalLoc = glGetUniformLocation(blurShader.shaderProgram, "horizontal");
 
+    ssrShader.useShaderProgram();
+    ssrSceneLoc = glGetUniformLocation(ssrShader.shaderProgram, "sceneTexture");
+    ssrDepthLoc = glGetUniformLocation(ssrShader.shaderProgram, "depthTexture");
+    ssrViewProjectionLoc = glGetUniformLocation(ssrShader.shaderProgram, "viewProjection");
+    ssrInvViewProjectionLoc = glGetUniformLocation(ssrShader.shaderProgram, "invViewProjection");
+    ssrViewLoc = glGetUniformLocation(ssrShader.shaderProgram, "view");
+    ssrSkyColorLoc = glGetUniformLocation(ssrShader.shaderProgram, "skyColor");
+    ssrCameraPosLoc = glGetUniformLocation(ssrShader.shaderProgram, "cameraPos");
+    ssrWetnessLoc = glGetUniformLocation(ssrShader.shaderProgram, "wetness");
+
+    taaShader.useShaderProgram();
+    taaCurrentLoc = glGetUniformLocation(taaShader.shaderProgram, "currentTexture");
+    taaHistoryLoc = glGetUniformLocation(taaShader.shaderProgram, "historyTexture");
+    taaDepthLoc = glGetUniformLocation(taaShader.shaderProgram, "depthTexture");
+    taaInvViewProjectionLoc = glGetUniformLocation(taaShader.shaderProgram, "invViewProjection");
+    taaPrevViewProjectionLoc = glGetUniformLocation(taaShader.shaderProgram, "prevViewProjection");
+    taaBlendLoc = glGetUniformLocation(taaShader.shaderProgram, "blend");
+
+    volumetricShader.useShaderProgram();
+    volDepthLoc = glGetUniformLocation(volumetricShader.shaderProgram, "depthTexture");
+    volShadowLoc = glGetUniformLocation(volumetricShader.shaderProgram, "shadowMap");
+    volInvViewProjectionLoc = glGetUniformLocation(volumetricShader.shaderProgram, "invViewProjection");
+    volLightSpaceLoc = glGetUniformLocation(volumetricShader.shaderProgram, "lightSpaceMatrix");
+    volCameraPosLoc = glGetUniformLocation(volumetricShader.shaderProgram, "cameraPos");
+    volLightColorLoc = glGetUniformLocation(volumetricShader.shaderProgram, "lightColor");
+    volDensityLoc = glGetUniformLocation(volumetricShader.shaderProgram, "density");
+
+    sceneShader.useShaderProgram();
+    parallaxStrengthLoc = glGetUniformLocation(sceneShader.shaderProgram, "parallaxStrength");
+
     postShader.useShaderProgram();
     postSceneLoc = glGetUniformLocation(postShader.shaderProgram, "sceneTexture");
     postBloomLoc = glGetUniformLocation(postShader.shaderProgram, "bloomTexture");
     postExposureLoc = glGetUniformLocation(postShader.shaderProgram, "exposure");
     postBloomStrengthLoc = glGetUniformLocation(postShader.shaderProgram, "bloomStrength");
+    postShaftLoc = glGetUniformLocation(postShader.shaderProgram, "shaftTexture");
+    postDepthLoc = glGetUniformLocation(postShader.shaderProgram, "depthTexture");
+    postInvViewProjectionLoc = glGetUniformLocation(postShader.shaderProgram, "invViewProjection");
+    postPrevViewProjectionLoc = glGetUniformLocation(postShader.shaderProgram, "prevViewProjection");
+    postMotionBlurLoc = glGetUniformLocation(postShader.shaderProgram, "motionBlur");
+    postShaftStrengthLoc = glGetUniformLocation(postShader.shaderProgram, "lightShaftStrength");
     glUniform1i(postSceneLoc, 0);
     glUniform1i(postBloomLoc, 1);
+    glUniform1i(postShaftLoc, 2);
+    glUniform1i(postDepthLoc, 3);
 
     updateProjection(myWindow.getWindowDimensions().width, myWindow.getWindowDimensions().height);
 }
@@ -2051,7 +2252,7 @@ void renderShadowPass() {
 
 void renderRain() {
     rainShader.useShaderProgram();
-    glm::mat4 viewProjection = projection * view;
+    glm::mat4 viewProjection = renderProjection * view;
     glUniformMatrix4fv(rainViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(viewProjection));
 
     glBindVertexArray(rainVAO);
@@ -2084,7 +2285,7 @@ void renderRainParticles() {
     int count = (int)(data.size() / 6);
 
     rainParticleShader.useShaderProgram();
-    glm::mat4 viewProjection = projection * view;
+    glm::mat4 viewProjection = renderProjection * view;
     glUniformMatrix4fv(rainParticleViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(viewProjection));
 
     glBindVertexArray(rainParticleVAO);
@@ -2103,6 +2304,17 @@ void renderRainParticles() {
 }
 
 void renderScene(float dt) {
+    static int jitterFrame = 0;
+    static const glm::vec2 halton[8] = {
+        {0.5f, 0.333333f}, {0.25f, 0.666667f}, {0.75f, 0.111111f}, {0.125f, 0.444444f},
+        {0.625f, 0.777778f}, {0.375f, 0.222222f}, {0.875f, 0.555556f}, {0.0625f, 0.888889f}
+    };
+    glm::vec2 jitter(0.0f);
+    if (taaEnabled) jitter = (halton[jitterFrame++ % 8] * 2.0f - 1.0f) / glm::vec2(fbWidth, fbHeight);
+    renderProjection = projection;
+    renderProjection[2][0] += jitter.x;
+    renderProjection[2][1] += jitter.y;
+
     updateSky(dt);
     updateLightSpaceMatrix();
     renderShadowPass();
@@ -2112,6 +2324,7 @@ void renderScene(float dt) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     sceneShader.useShaderProgram();
+    glUniformMatrix4fv(projectionLoc, 1, GL_FALSE, glm::value_ptr(renderProjection));
     glUniformMatrix4fv(viewLoc, 1, GL_FALSE, glm::value_ptr(view));
     glUniform3fv(viewPosLoc, 1, glm::value_ptr(myCamera.getPosition()));
     glUniform1i(flatShadingLoc, flatShading ? 1 : 0);
@@ -2127,21 +2340,24 @@ void renderScene(float dt) {
     glBindTexture(GL_TEXTURE_2D, shadowMap);
     glActiveTexture(GL_TEXTURE0);
 
-    auto drawLit = [](gps::Model3D& model, const glm::mat4& transform, const glm::vec3& accent, float accentMix) {
+    auto drawLit = [](gps::Model3D& model, const glm::mat4& transform, const glm::vec3& accent, float accentMix, float parallax) {
         glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(transform)));
         glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(transform));
         glUniformMatrix3fv(normalMatrixLoc, 1, GL_FALSE, glm::value_ptr(normalMatrix));
         glUniform3fv(accentColorLoc, 1, glm::value_ptr(accent));
         glUniform1f(accentMixLoc, accentMix);
+        glUniform1f(parallaxStrengthLoc, parallaxEnabled ? parallax : 0.0f);
         model.Draw(sceneShader);
     };
     for (const auto& asset : sceneAssets) {
-        drawLit(asset->model, asset->transform, glm::vec3(1.0f), 0.0f);
+        bool relief = asset->name == "track" || asset->name == "curbs" ||
+                      asset->name == "barriers" || asset->name == "pit_building";
+        drawLit(asset->model, asset->transform, glm::vec3(1.0f), 0.0f, relief ? 0.03f : 0.0f);
     }
-    if (billboardsAsset) drawLit(billboardsAsset->model, billboardsAsset->transform, glm::vec3(1.0f), 0.0f);
-    if (treesAsset) drawLit(treesAsset->model, treesAsset->transform, glm::vec3(1.0f), 0.0f);
-    if (containersAsset) drawLit(containersAsset->model, containersAsset->transform, glm::vec3(1.0f), 0.0f);
-    if (towerAsset) drawLit(towerAsset->model, towerAsset->transform, glm::vec3(1.0f), 0.0f);
+    if (billboardsAsset) drawLit(billboardsAsset->model, billboardsAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f);
+    if (treesAsset) drawLit(treesAsset->model, treesAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f);
+    if (containersAsset) drawLit(containersAsset->model, containersAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f);
+    if (towerAsset) drawLit(towerAsset->model, towerAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f);
     if (pineTreeAsset && !pineInstances.empty()) {
         glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(pineTreeAsset->transform)));
         glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(pineTreeAsset->transform));
@@ -2160,13 +2376,13 @@ void renderScene(float dt) {
         float twist = 0.003f * sinf(t * 1.9f) + 0.002f * cosf(t * 2.8f);
         glm::mat4 crowdTransform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, sway, 0.0f))
                                  * glm::rotate(glm::mat4(1.0f), twist, glm::vec3(0.0f, 1.0f, 0.0f));
-        drawLit(crowdAsset->model, crowdTransform, glm::vec3(1.0f), 0.0f);
+        drawLit(crowdAsset->model, crowdTransform, glm::vec3(1.0f), 0.0f, 0.0f);
     }
 
     for (const CarState& state : cars) {
-        drawLit(carBody->model, state.bodyTransform, state.accentColor, state.accentMix);
+        drawLit(carBody->model, state.bodyTransform, state.accentColor, state.accentMix, 0.0f);
         for (int i = 0; i < 4; ++i) {
-            drawLit(carWheels[i]->model, state.wheelTransforms[i], glm::vec3(1.0f), 0.0f);
+            drawLit(carWheels[i]->model, state.wheelTransforms[i], glm::vec3(1.0f), 0.0f, 0.0f);
         }
     }
 
@@ -2179,6 +2395,7 @@ void renderScene(float dt) {
     renderRainParticles();
 
     postProcess();
+    prevViewProjection = view * renderProjection;
 }
 
 void cleanup() {
