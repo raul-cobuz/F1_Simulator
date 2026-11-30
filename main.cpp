@@ -487,7 +487,7 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
         return;
     }
 
-    if (showUI) return;
+    if (showUI && key != GLFW_KEY_1 && key != GLFW_KEY_2 && key != GLFW_KEY_3 && key != GLFW_KEY_4) return;
 
     switch (key) {
         case GLFW_KEY_TAB:
