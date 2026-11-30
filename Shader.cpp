@@ -91,6 +91,22 @@ namespace gps {
         shaderLinkLog(this->shaderProgram);
     }
     
+    void Shader::loadComputeShader(std::string computeShaderFileName) {
+
+        std::string c = readShaderFile(computeShaderFileName);
+        const GLchar* computeShaderString = c.c_str();
+        GLuint computeShader = glCreateShader(GL_COMPUTE_SHADER);
+        glShaderSource(computeShader, 1, &computeShaderString, NULL);
+        glCompileShader(computeShader);
+        shaderCompileLog(computeShader);
+
+        this->shaderProgram = glCreateProgram();
+        glAttachShader(this->shaderProgram, computeShader);
+        glLinkProgram(this->shaderProgram);
+        glDeleteShader(computeShader);
+        shaderLinkLog(this->shaderProgram);
+    }
+
     void Shader::useShaderProgram() {
 
         glUseProgram(this->shaderProgram);

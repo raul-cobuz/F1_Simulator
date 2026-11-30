@@ -1,4 +1,4 @@
-#version 410 core
+#version 430 core
 
 in vec3 fPosition;
 in vec3 fNormal;
@@ -13,10 +13,14 @@ uniform vec3 ambientColor;
 uniform vec3 dirLightDirection;
 uniform vec3 dirLightColor;
 
-const int MAX_POINT_LIGHTS = 6;
-uniform int pointLightCount;
-uniform vec3 pointLightPos[MAX_POINT_LIGHTS];
-uniform vec3 pointLightColor[MAX_POINT_LIGHTS];
+layout(std430, binding = 4) readonly buffer LightPositions { vec4 lightPosRadius[]; };
+layout(std430, binding = 5) readonly buffer LightColors { vec4 lightColorIntensity[]; };
+layout(std430, binding = 6) readonly buffer TileCounts { int tileCount[]; };
+layout(std430, binding = 7) readonly buffer TileIndices { int tileIndices[]; };
+
+uniform ivec2 tileGrid;
+uniform vec2 tilePixelSize;
+const int MAX_TILE_LIGHTS = 32; // keep in sync with main.cpp
 
 uniform vec3 spotLightPos;
 uniform vec3 spotLightDirection;
@@ -101,12 +105,17 @@ void main() {
     vec3 dirToLight = normalize(-dirLightDirection);
     color += (1.0 - shadowFactor(N, dirToLight)) * blinnPhong(N, V, dirToLight, dirLightColor, albedo, specMask);
 
-    for (int i = 0; i < pointLightCount; ++i) {
-        vec3 toLight = pointLightPos[i] - fPosition;
+    ivec2 tile = clamp(ivec2(gl_FragCoord.xy / tilePixelSize), ivec2(0), tileGrid - 1);
+    int tileIndex = tile.y * tileGrid.x + tile.x;
+    int lightsInTile = min(tileCount[tileIndex], MAX_TILE_LIGHTS);
+    for (int i = 0; i < lightsInTile; ++i) {
+        int li = tileIndices[tileIndex * MAX_TILE_LIGHTS + i];
+        vec3 toLight = lightPosRadius[li].xyz - fPosition;
         float distance = length(toLight);
+        if (distance > lightPosRadius[li].w) continue;
         vec3 L = toLight / max(distance, 0.001);
         float attenuation = 1.0 / (1.0 + 0.02 * distance + 0.0016 * distance * distance);
-        color += blinnPhong(N, V, L, pointLightColor[i] * attenuation, albedo, specMask);
+        color += blinnPhong(N, V, L, lightColorIntensity[li].rgb * lightColorIntensity[li].w * attenuation, albedo, specMask);
     }
 
     vec3 toSpotLight = spotLightPos - fPosition;

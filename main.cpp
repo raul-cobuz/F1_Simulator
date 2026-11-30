@@ -37,6 +37,10 @@
 using json = nlohmann::json;
 
 const int MAX_POINT_LIGHTS = 6;
+const int TRACK_LIGHT_COUNT = 120;
+const int LIGHT_TILE_X = 16;
+const int LIGHT_TILE_Y = 10;
+const int MAX_TILE_LIGHTS = 32;
 const int SHADOW_SIZE = 2048;
 const int RAIN_COUNT = 2000;
 const float CAR_SPEED = 26.0f;
@@ -59,6 +63,12 @@ const glm::vec3 SCENE_MAX(240.0f, 120.0f, 90.0f);
 struct Aabb {
     glm::vec3 min{0.0f};
     glm::vec3 max{0.0f};
+};
+
+struct PointLight {
+    glm::vec3 position;
+    glm::vec3 color;
+    float radius;
 };
 
 struct SceneCoords {
@@ -110,9 +120,6 @@ GLint accentMixLoc;
 GLint ambientColorLoc;
 GLint dirLightDirectionLoc;
 GLint dirLightColorLoc;
-GLint pointLightCountLoc;
-GLint pointLightPosLoc;
-GLint pointLightColorLoc;
 GLint spotLightPosLoc;
 GLint spotLightDirectionLoc;
 GLint spotLightColorLoc;
@@ -304,6 +311,33 @@ GLint volDensityLoc = -1;
 GLint sceneUseInstancingLoc = -1;
 GLint depthUseInstancingLoc = -1;
 std::vector<glm::mat4> pineInstances;
+
+// Forward+ lighting: per-tile light lists built on the CPU, read from SSBOs in scene.frag.
+bool trackLightsEnabled = true;
+std::vector<PointLight> trackLights;
+std::vector<glm::vec4> lightPosRadius;
+std::vector<glm::vec4> lightColorIntensity;
+std::vector<int> tileCounts(LIGHT_TILE_X * LIGHT_TILE_Y, 0);
+std::vector<int> tileIndices(LIGHT_TILE_X * LIGHT_TILE_Y * MAX_TILE_LIGHTS, 0);
+GLuint lightPosSSBO = 0;
+GLuint lightColorSSBO = 0;
+GLuint tileCountSSBO = 0;
+GLuint tileIndexSSBO = 0;
+GLint sceneTileGridLoc = -1;
+GLint sceneTilePixelSizeLoc = -1;
+
+// GPU-driven pine culling.
+gps::Shader cullShader;
+GLuint pineAllInstanceVBO = 0;
+GLuint pineVisibleVBO = 0;
+GLuint pineDrawArgs = 0;
+GLsizei pineCullCount = 0;
+GLint cullViewProjectionLoc = -1;
+GLint cullInstanceCountLoc = -1;
+GLint cullSphereCenterLoc = -1;
+GLint cullSphereRadiusLoc = -1;
+int visiblePineCount = 0;
+float pineCountTimer = 0.0f;
 
 GLuint rainVAO = 0;
 GLuint rainVBO = 0;
@@ -1278,6 +1312,151 @@ void initModels() {
     }
 }
 
+void initTrackLights() {
+    trackLights.clear();
+    if (lapLength <= 0.0f) return;
+    for (int i = 0; i < TRACK_LIGHT_COUNT; ++i) {
+        float d = lapLength * ((float)i + 0.5f) / TRACK_LIGHT_COUNT;
+        glm::vec3 tangent;
+        glm::vec3 p = samplePath(d, tangent);
+        glm::vec3 side = glm::normalize(glm::cross(tangent, glm::vec3(0.0f, 1.0f, 0.0f)));
+        if (i % 2 == 1) side = -side;
+        PointLight light;
+        light.position = p + side * 8.0f + glm::vec3(0.0f, 3.0f, 0.0f);
+        light.color = glm::vec3(1.0f, 0.72f, 0.42f) * 0.45f;
+        light.radius = 16.0f;
+        trackLights.push_back(light);
+    }
+}
+
+void initLighting() {
+    initTrackLights();
+
+    glGenBuffers(1, &lightPosSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightPosSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
+    glGenBuffers(1, &lightColorSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightColorSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
+    glGenBuffers(1, &tileCountSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, tileCountSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, tileCounts.size() * sizeof(int), nullptr, GL_DYNAMIC_DRAW);
+    glGenBuffers(1, &tileIndexSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, tileIndexSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, tileIndices.size() * sizeof(int), nullptr, GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, lightPosSSBO);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, lightColorSSBO);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, tileCountSSBO);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, tileIndexSSBO);
+}
+
+// shortcut: tile lists are built on the CPU each frame; upgrade to a compute build
+// if light count or CPU cost outgrows the tiny per-frame budget.
+void updateLighting(const glm::mat4& vp, const glm::mat4& viewMatrix) {
+    lightPosRadius.clear();
+    lightColorIntensity.clear();
+
+    glm::vec3 floodColor = floodlightsEnabled ? glm::vec3(1.0f, 0.82f, 0.58f) * 1.35f : glm::vec3(0.0f);
+    for (int i = 0; i < MAX_POINT_LIGHTS; ++i) {
+        lightPosRadius.emplace_back(coords.lightHeads[i], 90.0f);
+        lightColorIntensity.emplace_back(floodColor, 1.0f);
+    }
+    if (trackLightsEnabled) {
+        for (const PointLight& light : trackLights) {
+            lightPosRadius.emplace_back(light.position, light.radius);
+            lightColorIntensity.emplace_back(light.color, 1.0f);
+        }
+    }
+
+    std::fill(tileCounts.begin(), tileCounts.end(), 0);
+
+    const float tileW = (float)fbWidth / LIGHT_TILE_X;
+    const float tileH = (float)fbHeight / LIGHT_TILE_Y;
+    for (int li = 0; li < (int)lightPosRadius.size(); ++li) {
+        glm::vec3 viewPos = glm::vec3(viewMatrix * glm::vec4(glm::vec3(lightPosRadius[li]), 1.0f));
+        float depth = -viewPos.z;
+        float radius = lightPosRadius[li].w;
+        if (depth + radius < 0.1f) continue;
+
+        int x0 = 0, x1 = LIGHT_TILE_X - 1, y0 = 0, y1 = LIGHT_TILE_Y - 1;
+        if (depth - radius > 0.1f) {
+            glm::vec4 clip = renderProjection * glm::vec4(viewPos, 1.0f);
+            glm::vec2 ndc = glm::vec2(clip) / clip.w;
+            glm::vec2 px = (ndc * 0.5f + 0.5f) * glm::vec2((float)fbWidth, (float)fbHeight);
+            float rpx = radius * renderProjection[1][1] / depth * (fbHeight * 0.5f);
+            x0 = std::max(0, (int)std::floor((px.x - rpx) / tileW));
+            x1 = std::min(LIGHT_TILE_X - 1, (int)std::floor((px.x + rpx) / tileW));
+            y0 = std::max(0, (int)std::floor((px.y - rpx) / tileH));
+            y1 = std::min(LIGHT_TILE_Y - 1, (int)std::floor((px.y + rpx) / tileH));
+            if (x0 > x1 || y0 > y1) continue;
+        }
+        for (int ty = y0; ty <= y1; ++ty) {
+            for (int tx = x0; tx <= x1; ++tx) {
+                int t = ty * LIGHT_TILE_X + tx;
+                if (tileCounts[t] < MAX_TILE_LIGHTS) {
+                    tileIndices[t * MAX_TILE_LIGHTS + tileCounts[t]++] = li;
+                }
+            }
+        }
+    }
+
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightPosSSBO);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, lightPosRadius.size() * sizeof(glm::vec4), lightPosRadius.data());
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightColorSSBO);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, lightColorIntensity.size() * sizeof(glm::vec4), lightColorIntensity.data());
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, tileCountSSBO);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, tileCounts.size() * sizeof(int), tileCounts.data());
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, tileIndexSSBO);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, tileIndices.size() * sizeof(int), tileIndices.data());
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+void initPineCulling() {
+    if (!pineTreeAsset || pineInstances.empty()) return;
+    pineAllInstanceVBO = pineTreeAsset->model.GetInstanceBuffer();
+    pineCullCount = (GLsizei)pineInstances.size();
+
+    glGenBuffers(1, &pineVisibleVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, pineVisibleVBO);
+    glBufferData(GL_ARRAY_BUFFER, pineCullCount * sizeof(glm::mat4), nullptr, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    GLuint args[5] = {(GLuint)pineTreeAsset->model.GetIndexCount(), 0, 0, 0, 0};
+    glGenBuffers(1, &pineDrawArgs);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, pineDrawArgs);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(args), args, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    cullShader.loadComputeShader("shaders/cull.comp");
+    cullViewProjectionLoc = glGetUniformLocation(cullShader.shaderProgram, "viewProjection");
+    cullInstanceCountLoc = glGetUniformLocation(cullShader.shaderProgram, "instanceCount");
+    cullSphereCenterLoc = glGetUniformLocation(cullShader.shaderProgram, "sphereCenter");
+    cullSphereRadiusLoc = glGetUniformLocation(cullShader.shaderProgram, "sphereRadius");
+}
+
+// shortcut: frustum culling only; add Hi-Z/occlusion queries if overdraw behind hills matters.
+void cullPines(const glm::mat4& vp) {
+    if (!pineVisibleVBO || pineCullCount == 0) return;
+
+    GLuint zero = 0;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, pineDrawArgs);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 4, sizeof(GLuint), &zero);
+
+    cullShader.useShaderProgram();
+    glUniformMatrix4fv(cullViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(vp));
+    glUniform1i(cullInstanceCountLoc, pineCullCount);
+    glUniform3f(cullSphereCenterLoc, 0.0f, 4.8f, 0.0f);
+    glUniform1f(cullSphereRadiusLoc, 5.2f);
+
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, pineAllInstanceVBO);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, pineVisibleVBO);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, pineDrawArgs);
+    glDispatchCompute((pineCullCount + 63) / 64, 1, 1);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+}
+
 glm::vec3 currentLightDirection() {
     return dayFactor > 0.05f ? glm::normalize(-sunDirection) : moonDirection;
 }
@@ -1880,6 +2059,8 @@ void renderUI() {
     ImGui::TextUnformatted("Lighting & Atmosphere");
     ImGui::Checkbox("Moon (directional)", &moonEnabled);
     ImGui::Checkbox("Floodlights (point)", &floodlightsEnabled);
+    ImGui::Checkbox("Track lights (120)", &trackLightsEnabled);
+    ImGui::Text("Pines drawn: %d / %d", visiblePineCount, (int)pineInstances.size());
     ImGui::Checkbox("Car spotlight", &spotlightsEnabled);
     ImGui::Checkbox("Rain", &rainEnabled);
     ImGui::Checkbox("Fog", &fogEnabled);
@@ -1963,9 +2144,6 @@ void initUniforms() {
     ambientColorLoc = glGetUniformLocation(program, "ambientColor");
     dirLightDirectionLoc = glGetUniformLocation(program, "dirLightDirection");
     dirLightColorLoc = glGetUniformLocation(program, "dirLightColor");
-    pointLightCountLoc = glGetUniformLocation(program, "pointLightCount");
-    pointLightPosLoc = glGetUniformLocation(program, "pointLightPos[0]");
-    pointLightColorLoc = glGetUniformLocation(program, "pointLightColor[0]");
     spotLightPosLoc = glGetUniformLocation(program, "spotLightPos");
     spotLightDirectionLoc = glGetUniformLocation(program, "spotLightDirection");
     spotLightColorLoc = glGetUniformLocation(program, "spotLightColor");
@@ -1983,7 +2161,6 @@ void initUniforms() {
     glUniform3fv(ambientColorLoc, 1, glm::value_ptr(ambientColor));
     glUniform3fv(dirLightDirectionLoc, 1, glm::value_ptr(moonDirection));
     glUniform3fv(dirLightColorLoc, 1, glm::value_ptr(moonColor));
-    glUniform1i(pointLightCountLoc, MAX_POINT_LIGHTS);
     glUniform1f(spotInnerCosLoc, std::cos(glm::radians(16.0f)));
     glUniform1f(spotOuterCosLoc, std::cos(glm::radians(28.0f)));
     glUniform1i(glGetUniformLocation(program, "shadowMap"), 8);
@@ -2029,6 +2206,8 @@ void initUniforms() {
 
     sceneShader.useShaderProgram();
     parallaxStrengthLoc = glGetUniformLocation(sceneShader.shaderProgram, "parallaxStrength");
+    sceneTileGridLoc = glGetUniformLocation(sceneShader.shaderProgram, "tileGrid");
+    sceneTilePixelSizeLoc = glGetUniformLocation(sceneShader.shaderProgram, "tilePixelSize");
 
     postShader.useShaderProgram();
     postSceneLoc = glGetUniformLocation(postShader.shaderProgram, "sceneTexture");
@@ -2174,18 +2353,6 @@ void setLightUniforms() {
     glm::vec3 ambient = glm::mix(glm::vec3(0.05f, 0.06f, 0.09f), glm::vec3(0.24f, 0.27f, 0.33f), dayFactor);
     glUniform3fv(ambientColorLoc, 1, glm::value_ptr(ambient));
 
-    glm::vec3 pointPositions[MAX_POINT_LIGHTS];
-    glm::vec3 pointColors[MAX_POINT_LIGHTS];
-    glm::vec3 floodColor = floodlightsEnabled ? glm::vec3(1.0f, 0.82f, 0.58f) * 1.35f : glm::vec3(0.0f);
-
-    for (int i = 0; i < MAX_POINT_LIGHTS; ++i) {
-        pointPositions[i] = coords.lightHeads[i];
-        pointColors[i] = floodColor;
-    }
-
-    glUniform3fv(pointLightPosLoc, MAX_POINT_LIGHTS, glm::value_ptr(pointPositions[0]));
-    glUniform3fv(pointLightColorLoc, MAX_POINT_LIGHTS, glm::value_ptr(pointColors[0]));
-
     const CarState& focus = cars[focusedCar];
     glm::vec3 forward = glm::normalize(glm::vec3(focus.renderPose[0][0], 0.0f, focus.renderPose[0][2]));
     glm::vec3 carPosition(focus.renderPose[3]);
@@ -2221,6 +2388,7 @@ void renderShadowPass() {
     if (pineTreeAsset && !pineInstances.empty()) {
         glUniformMatrix4fv(depthModelLoc, 1, GL_FALSE, glm::value_ptr(pineTreeAsset->transform));
         glUniform1i(depthUseInstancingLoc, 1);
+        if (pineAllInstanceVBO) pineTreeAsset->model.SetInstanceBuffer(pineAllInstanceVBO);
         pineTreeAsset->model.DrawInstanced(depthShader);
         glUniform1i(depthUseInstancingLoc, 0);
     }
@@ -2319,6 +2487,17 @@ void renderScene(float dt) {
     updateLightSpaceMatrix();
     renderShadowPass();
 
+    glm::mat4 cullVP = renderProjection * view;
+    cullPines(cullVP);
+    updateLighting(cullVP, view);
+
+    pineCountTimer += dt;
+    if (pineCountTimer > 0.5f) {
+        pineCountTimer = 0.0f;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, pineDrawArgs);
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 4, sizeof(int), &visiblePineCount);
+    }
+
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO);
     glViewport(0, 0, fbWidth, fbHeight);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -2334,6 +2513,8 @@ void renderScene(float dt) {
     glm::vec3 sceneFog = currentFogColor();
     glUniform3fv(fogColorLoc, 1, glm::value_ptr(sceneFog));
     glUniform1f(wetnessLoc, trackWetness);
+    glUniform2i(sceneTileGridLoc, LIGHT_TILE_X, LIGHT_TILE_Y);
+    glUniform2f(sceneTilePixelSizeLoc, (float)fbWidth / LIGHT_TILE_X, (float)fbHeight / LIGHT_TILE_Y);
     setLightUniforms();
 
     glActiveTexture(GL_TEXTURE8);
@@ -2365,7 +2546,10 @@ void renderScene(float dt) {
         glUniform3fv(accentColorLoc, 1, glm::value_ptr(glm::vec3(1.0f)));
         glUniform1f(accentMixLoc, 0.0f);
         glUniform1i(sceneUseInstancingLoc, 1);
-        pineTreeAsset->model.DrawInstanced(sceneShader);
+        pineTreeAsset->model.SetInstanceBuffer(pineVisibleVBO);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, pineDrawArgs);
+        pineTreeAsset->model.DrawInstancedIndirect(sceneShader);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         glUniform1i(sceneUseInstancingLoc, 0);
     }
 
@@ -2411,6 +2595,8 @@ int main(int argc, const char * argv[]) {
         initModels();
         initShadowResources();
         initUniforms();
+        initLighting();
+        initPineCulling();
         initSkybox();
         initRain();
         glfwGetFramebufferSize(myWindow.getWindow(), &fbWidth, &fbHeight);

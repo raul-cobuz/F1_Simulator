@@ -41,6 +41,23 @@ namespace gps {
 		drawInternal(shader, true);
 	}
 
+	void Mesh::DrawInstancedIndirect(gps::Shader shader) {
+		drawInternal(shader, true, true);
+	}
+
+	void Mesh::SetInstanceBuffer(GLuint vbo) {
+		glBindVertexArray(this->buffers.VAO);
+		glBindBuffer(GL_ARRAY_BUFFER, vbo);
+		const GLsizei stride = sizeof(glm::mat4);
+		for (int i = 0; i < 4; ++i) {
+			glEnableVertexAttribArray(3 + i);
+			glVertexAttribPointer(3 + i, 4, GL_FLOAT, GL_FALSE, stride, (GLvoid*)(sizeof(glm::vec4) * i));
+			glVertexAttribDivisor(3 + i, 1);
+		}
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+		glBindVertexArray(0);
+	}
+
 	void Mesh::SetupInstances(const std::vector<glm::mat4>& transforms) {
 		instanceCount = (GLsizei)transforms.size();
 		glBindVertexArray(this->buffers.VAO);
@@ -60,7 +77,7 @@ namespace gps {
 		glBindVertexArray(0);
 	}
 
-	void Mesh::drawInternal(gps::Shader shader, bool instanced) {
+	void Mesh::drawInternal(gps::Shader shader, bool instanced, bool indirect) {
 
 		shader.useShaderProgram();
 
@@ -93,7 +110,9 @@ namespace gps {
 		}
 
 		glBindVertexArray(this->buffers.VAO);
-		if (instanced) {
+		if (indirect) {
+			glDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, 0);
+		} else if (instanced) {
 			glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)this->indices.size(), GL_UNSIGNED_INT, 0, instanceCount);
 		} else {
 			glDrawElements(GL_TRIANGLES, (GLsizei)this->indices.size(), GL_UNSIGNED_INT, 0);
