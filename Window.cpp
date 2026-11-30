@@ -1,8 +1,15 @@
 #include "Window.h"
 
+namespace {
+    void glfwErrorCallback(int error, const char* description) {
+        std::cerr << "GLFW Error (" << error << "): " << (description ? description : "unknown") << std::endl;
+    }
+}
+
 namespace gps {
 
     void Window::Create(int width, int height, const char *title) {
+        glfwSetErrorCallback(glfwErrorCallback);
         if (!glfwInit()) {
             throw std::runtime_error("Could not start GLFW3!");
         }

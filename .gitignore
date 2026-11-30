@@ -2,5 +2,7 @@ opengl_app
 *.exe
 *.o
 *.blend
+build/
 models/f1_circuit/polyhaven_downloads/
 imgui.ini
+

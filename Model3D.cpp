@@ -1,10 +1,38 @@
 #include "Model3D.hpp"
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <stdexcept>
 
 namespace gps {
 
     static bool stbiFlipSet = [](){ stbi_set_flip_vertically_on_load(true); return true; }();
+
+    static std::string toLowerCopy(std::string value) {
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return value;
+    }
+
+    static bool isColorTexture(const std::string& type, const std::string& path) {
+        std::string t = toLowerCopy(type);
+        std::string p = toLowerCopy(path);
+        if (t.find("specular") != std::string::npos ||
+            t.find("roughness") != std::string::npos ||
+            t.find("normal") != std::string::npos ||
+            t.find("ao") != std::string::npos ||
+            t.find("bump") != std::string::npos ||
+            t.find("metallic") != std::string::npos) {
+            return false;
+        }
+        if (p.find("specular") != std::string::npos ||
+            p.find("roughness") != std::string::npos ||
+            p.find("normal") != std::string::npos ||
+            p.find("_ao") != std::string::npos) {
+            return false;
+        }
+        return t == "diffusetexture" || t == "ambienttexture";
+    }
 
 	void Model3D::LoadModel(std::string fileName, std::string basePath) {
         if (basePath.empty()) {
@@ -194,9 +222,11 @@ namespace gps {
 	// Retrieves a texture associated with the object - by its name and type
 	gps::Texture Model3D::LoadTexture(std::string path, std::string type) {
 
+			bool srgb = isColorTexture(type, path);
 			for (int i = 0; i < loadedTextures.size(); i++) {
 
-				if (loadedTextures[i].path == path)	{
+				if (loadedTextures[i].path == path &&
+				    isColorTexture(loadedTextures[i].type, loadedTextures[i].path) == srgb) {
 
 					//already loaded texture
 					return loadedTextures[i];
@@ -204,7 +234,7 @@ namespace gps {
 			}
 
 			gps::Texture currentTexture;
-			currentTexture.id = ReadTextureFromFile(path.c_str());
+			currentTexture.id = ReadTextureFromFile(path.c_str(), srgb);
 			currentTexture.type = std::string(type);
 			currentTexture.path = path;
 
@@ -214,7 +244,7 @@ namespace gps {
 		}
 
 	// Reads the pixel data from an image file and loads it into the video memory
-	GLuint Model3D::ReadTextureFromFile(const char* file_name) {
+	GLuint Model3D::ReadTextureFromFile(const char* file_name, bool srgb) {
 
 		int x, y, n;
 		int force_channels = 4;
@@ -237,7 +267,7 @@ namespace gps {
 		glTexImage2D(
 			GL_TEXTURE_2D,
 			0,
-			GL_SRGB,
+			srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8,
 			x,
 			y,
 			0,

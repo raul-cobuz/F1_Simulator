@@ -32,6 +32,7 @@ uniform sampler2D diffuseTexture;
 uniform sampler2D specularTexture;
 uniform vec3 accentColor;
 uniform float accentMix;
+uniform vec3 emissiveColor;
 uniform sampler2D shadowMap;
 uniform bool flatShading;
 
@@ -98,7 +99,12 @@ void main() {
     vec3 albedo = texture(diffuseTexture, texCoords).rgb;
     albedo *= mix(1.0, 0.82, wetness);
     float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
-    albedo = mix(albedo, accentColor * (0.35 + 0.65 * luma), accentMix);
+    if (accentMix >= 0.0) {
+        albedo = mix(albedo, accentColor * (0.35 + 0.65 * luma), accentMix);
+    } else {
+        float stripeMask = smoothstep(0.45, 0.70, luma);
+        albedo = mix(albedo, accentColor * (0.35 + 0.65 * luma), stripeMask * clamp(-accentMix, 0.0, 1.0));
+    }
     vec3 specMask = texture(specularTexture, texCoords).rgb;
     vec3 color = ambientColor * albedo;
 
@@ -126,6 +132,10 @@ void main() {
     spotMask = spotMask * spotMask * (3.0 - 2.0 * spotMask);
     float spotAttenuation = 1.0 / (1.0 + 0.02 * spotDistance + 0.002 * spotDistance * spotDistance);
     color += blinnPhong(N, V, Lspot, spotLightColor * spotMask * spotAttenuation, albedo, specMask);
+
+    if (fTexCoords.x > 0.88 && fTexCoords.y > 0.88) {
+        color += emissiveColor;
+    }
 
     if (fogEnabled) {
         float fogAmount = 1.0 - exp(-pow(fogDensity * length(viewPos - fPosition), 2.0));

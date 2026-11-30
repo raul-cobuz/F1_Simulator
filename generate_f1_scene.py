@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Generate a night F1 circuit scene and export assets for the OpenGL lab loader.
 
-Run: blender --background --python generate_f1_scene.py
+Can be run either inside Blender:
+  blender --background --python generate_f1_scene.py
+or directly with Python 3:
+  python3 generate_f1_scene.py
 """
 import json
 import math
@@ -13,7 +16,18 @@ import zlib
 from bisect import bisect_right
 from pathlib import Path
 
-import bpy
+try:
+    import bpy
+    HAS_BPY = True
+except ImportError:
+    bpy = None
+    HAS_BPY = False
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "models" / "f1_circuit"
@@ -33,14 +47,17 @@ MATERIALS = {
     "start_bridge": ("concrete.png", "concrete.png", (0.55, 0.57, 0.60), (0.35, 0.35, 0.35), 64),
     "light_poles": ("concrete.png", "concrete.png", (0.50, 0.52, 0.55), (0.40, 0.40, 0.40), 64),
     "ground": ("grass.png", "grass.png", (0.55, 0.55, 0.55), (0.02, 0.02, 0.02), 8),
-    "car_body": ("car_body.png", "car_body.png", (0.85, 0.85, 0.85), (0.90, 0.90, 0.90), 128),
-    "wheels": ("asphalt.png", "asphalt_specular.png", (0.20, 0.20, 0.20), (0.05, 0.05, 0.05), 16),
+    "car_body": ("car_body.png", "car_body_specular.png", (0.92, 0.92, 0.92), (0.90, 0.90, 0.90), 128),
+    "car_body_2": ("car_body_2.png", "car_body_specular.png", (0.92, 0.92, 0.92), (0.90, 0.90, 0.90), 128),
+    "car_body_3": ("car_body_3.png", "car_body_specular.png", (0.92, 0.92, 0.92), (0.90, 0.90, 0.90), 128),
+    "wheels": ("wheel_tire.png", "wheel_tire_specular.png", (0.85, 0.85, 0.85), (0.35, 0.35, 0.35), 48),
     "pine_forest": ("pine_forest.png", "pine_forest_specular.png", (0.25, 0.45, 0.20), (0.02, 0.02, 0.02), 8),
 }
 
 EXPORTS = [
     "track", "curbs", "barriers", "pit_building", "grandstand", "start_bridge",
-    "light_poles", "ground", "car_body", "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr",
+    "light_poles", "ground", "car_body", "car_body_2", "car_body_3",
+    "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr",
     "pine_forest",
 ]
 
@@ -97,6 +114,207 @@ def _clamp(v):
     return max(0, min(255, int(v)))
 
 
+def _load_font(size):
+    if not HAS_PIL:
+        return None
+    for path in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    ):
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
+
+
+def gen_car_and_wheel_textures():
+    """Generate 3 distinct F1 car liveries (car_body.png, car_body_2.png, car_body_3.png)
+    + car_body_specular.png + wheel_tire.png & wheel_tire_specular.png."""
+    W = H = TEX_SIZE
+
+    def v_rect(u0, u1, v0, v1):
+        x0 = int(round(u0 * W))
+        x1 = int(round(u1 * W))
+        y0 = int(round((1.0 - v1) * H))
+        y1 = int(round((1.0 - v0) * H))
+        return [x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)]
+
+    liveries = [
+        # Livery 1: Scuderia Rosso Corsa (Ferrari Red + White/Yellow wings & #16)
+        {
+            "file": "car_body.png",
+            "body_main": (205, 16, 26),
+            "body_dark": (145, 10, 18),
+            "stripe_1": (248, 248, 250),
+            "stripe_2": (250, 210, 15),
+            "wing_main": (25, 26, 30),
+            "wing_flap": (215, 20, 30),
+            "wing_tip": (245, 245, 248),
+            "helmet": (235, 30, 35),
+            "number": "16",
+            "sponsor": "SCUDERIA • SHELL • PIRELLI",
+            "wing_text": "PIRELLI",
+        },
+        # Livery 2: Oracle Red Bull / UTCN Racing (Matte Navy + Red & Yellow sun & #1)
+        {
+            "file": "car_body_2.png",
+            "body_main": (18, 28, 64),
+            "body_dark": (12, 18, 42),
+            "stripe_1": (230, 18, 36),
+            "stripe_2": (255, 208, 0),
+            "wing_main": (16, 24, 52),
+            "wing_flap": (225, 18, 36),
+            "wing_tip": (255, 208, 0),
+            "helmet": (255, 205, 10),
+            "number": "1",
+            "sponsor": "RED BULL • UTCN • HONDA",
+            "wing_text": "RED BULL",
+        },
+        # Livery 3: McLaren Papaya & Cyan Racing (Papaya Orange + Anthracite + Cyan & #4)
+        {
+            "file": "car_body_3.png",
+            "body_main": (255, 124, 10),
+            "body_dark": (28, 32, 38),
+            "stripe_1": (0, 195, 235),
+            "stripe_2": (248, 248, 250),
+            "wing_main": (24, 28, 34),
+            "wing_flap": (255, 124, 10),
+            "wing_tip": (0, 195, 235),
+            "helmet": (125, 235, 20),
+            "number": "4",
+            "sponsor": "MCLAREN • LIDL • BREMBO",
+            "wing_text": "LIDL • F1",
+        },
+    ]
+
+    f_num = _load_font(44)
+    f_spon = _load_font(22)
+    f_wing = _load_font(30)
+
+    for cfg in liveries:
+        img = Image.new("RGBA", (W, H), (28, 30, 34, 255))
+        d = ImageDraw.Draw(img)
+
+        # Zone 1 (v in [0.00, 0.22]): Carbon fiber weave
+        d.rectangle(v_rect(0.0, 1.0, 0.0, 0.22), fill=(30, 32, 36, 255))
+
+        # Zone 2 (v in [0.22, 0.58]): Main F1 body livery
+        d.rectangle(v_rect(0.0, 1.0, 0.22, 0.58), fill=cfg["body_main"] + (255,))
+        d.rectangle(v_rect(0.0, 1.0, 0.22, 0.30), fill=cfg["body_dark"] + (255,))
+        d.rectangle(v_rect(0.0, 1.0, 0.38, 0.43), fill=cfg["stripe_1"] + (255,))
+        d.rectangle(v_rect(0.0, 1.0, 0.43, 0.46), fill=cfg["stripe_2"] + (255,))
+        # Nose & sidepod graphic blocks
+        d.rectangle(v_rect(0.08, 0.26, 0.30, 0.55), fill=cfg["stripe_2"] + (255,))
+        d.rectangle(v_rect(0.10, 0.24, 0.32, 0.53), fill=(250, 250, 252, 255))
+
+        if HAS_PIL and f_num and f_spon:
+            rx0, ry0, rx1, ry1 = v_rect(0.10, 0.24, 0.32, 0.53)
+            d.text((rx0 + 10, ry0 + 4), cfg["number"], font=f_num, fill=(18, 20, 24, 255))
+            sx0, sy0, sx1, sy1 = v_rect(0.30, 0.94, 0.46, 0.56)
+            d.text((sx0 + 6, sy0 + 10), cfg["sponsor"], font=f_spon, fill=(255, 255, 255, 255))
+
+        # Zone 3 (v in [0.58, 0.78]): Front & Rear Wings, Endplates & Shark Fin
+        d.rectangle(v_rect(0.0, 1.0, 0.58, 0.78), fill=cfg["wing_main"] + (255,))
+        d.rectangle(v_rect(0.0, 1.0, 0.65, 0.74), fill=cfg["wing_flap"] + (255,))
+        d.rectangle(v_rect(0.0, 0.18, 0.58, 0.78), fill=cfg["wing_tip"] + (255,))
+        d.rectangle(v_rect(0.82, 1.0, 0.58, 0.78), fill=cfg["wing_tip"] + (255,))
+        if HAS_PIL and f_wing:
+            wx0, wy0, wx1, wy1 = v_rect(0.26, 0.78, 0.64, 0.75)
+            d.text((wx0 + 20, wy0 + 8), cfg["wing_text"], font=f_wing, fill=(255, 255, 255, 255))
+
+        # Zone 4 (v in [0.78, 1.00]): Helmet (u in [0.00, 0.46]), Visor/Cockpit (u in [0.46, 0.86]), Rain Light (u in [0.88, 1.00])
+        d.rectangle(v_rect(0.00, 0.46, 0.78, 1.00), fill=cfg["helmet"] + (255,))
+        d.rectangle(v_rect(0.00, 0.46, 0.86, 0.90), fill=cfg["stripe_1"] + (255,))
+        d.rectangle(v_rect(0.46, 0.88, 0.78, 1.00), fill=(18, 22, 28, 255))
+        # Rain / ERS Rear Light Matrix in u in [0.88, 1.00], v in [0.88, 1.00]
+        d.rectangle(v_rect(0.88, 1.00, 0.88, 1.00), fill=(255, 24, 18, 255))
+        d.rectangle(v_rect(0.91, 0.97, 0.91, 0.97), fill=(255, 110, 90, 255))
+
+        # Subtle carbon weave & metallic grain
+        px = img.load()
+        for y in range(H):
+            v_gl = 1.0 - (y / H)
+            for x in range(W):
+                r, g, b, a = px[x, y]
+                if v_gl < 0.22:
+                    weave = 10 if ((x // 4 + y // 4) % 2 == 0) else -8
+                    px[x, y] = (_clamp(r + weave), _clamp(g + weave), _clamp(b + weave), a)
+                else:
+                    n = int((_hash01(x, y, 71) - 0.5) * 8)
+                    px[x, y] = (_clamp(r + n), _clamp(g + n), _clamp(b + n), a)
+
+        img.save(OUT / cfg["file"], "PNG")
+
+    # Specular map for car body: glossy clearcoat on paint/visor, matte on carbon
+    spec = Image.new("RGBA", (W, H), (210, 210, 210, 255))
+    ds = ImageDraw.Draw(spec)
+    ds.rectangle(v_rect(0.0, 1.0, 0.0, 0.22), fill=(70, 70, 70, 255))
+    ds.rectangle(v_rect(0.88, 1.00, 0.88, 1.00), fill=(255, 255, 255, 255))
+    spec.save(OUT / "car_body_specular.png", "PNG")
+
+    # Wheel & Tire texture (wheel_tire.png, 512x512):
+    # - u in [0.00, 0.50]: Tire rubber tread (dark rubber luma < 0.25 with subtle tread grooves)
+    # - u in [0.50, 1.00], v in [0.00, 1.00]: Radial wheel face & tire sidewall
+    #   - r_norm in [0.00, 0.18]: Bright central wheel lock nut (luma > 0.75 -> tinted by tire compound!)
+    #   - r_norm in [0.18, 0.58]: Dark metallic multi-spoke wheel rim (luma < 0.28)
+    #   - r_norm in [0.58, 0.66]: Rim outer lip
+    #   - r_norm in [0.66, 0.82]: Bright Pirelli P-Zero sidewall compound stripe (luma > 0.82 -> tinted by tire compound!)
+    #   - r_norm in [0.82, 1.00]: Tire shoulder rubber (dark rubber luma < 0.22)
+    w_diff = Image.new("RGBA", (W, H), (36, 36, 38, 255))
+    w_spec = Image.new("RGBA", (W, H), (40, 40, 40, 255))
+    pd = w_diff.load()
+    ps = w_spec.load()
+
+    cx_wheel = int(0.75 * W)
+    cy_wheel = int(0.50 * H)
+    max_r = 0.23 * W
+
+    for y in range(H):
+        for x in range(W):
+            n = int((_hash01(x, y, 99) - 0.5) * 10)
+            if x < W // 2:
+                # Tire contact tread
+                groove = -8 if (x % 32 < 4) else 4
+                v = _clamp(42 + groove + n)
+                pd[x, y] = (v, v, _clamp(v + 2), 255)
+                ps[x, y] = (55, 55, 55, 255)
+            else:
+                dx = x - cx_wheel
+                dy = y - cy_wheel
+                r = math.hypot(dx, dy) / max_r
+                ang = math.atan2(dy, dx)
+                if r < 0.17:
+                    # Central wheel lock nut (bright mask so it matches compound color)
+                    pd[x, y] = (235, 235, 240, 255)
+                    ps[x, y] = (200, 200, 200, 255)
+                elif r < 0.58:
+                    # 10-spoke dark gunmetal F1 wheel rim
+                    spoke = math.cos(ang * 10.0)
+                    v = _clamp((58 if spoke > 0.15 else 30) + n)
+                    pd[x, y] = (v, v, _clamp(v + 4), 255)
+                    ps[x, y] = (140 if spoke > 0.15 else 50, 140, 140, 255)
+                elif r < 0.65:
+                    # Dark rim lip
+                    pd[x, y] = (34, 35, 38, 255)
+                    ps[x, y] = (90, 90, 90, 255)
+                elif r < 0.81:
+                    # Pirelli sidewall compound ring (interrupted by 2 small gaps so rotation is clearly visible!)
+                    gap = abs(math.sin(ang * 2.0)) < 0.14
+                    if gap:
+                        pd[x, y] = (40, 40, 42, 255)
+                        ps[x, y] = (45, 45, 45, 255)
+                    else:
+                        pd[x, y] = (245, 245, 248, 255)
+                        ps[x, y] = (95, 95, 95, 255)
+                else:
+                    v = _clamp(38 + n)
+                    pd[x, y] = (v, v, _clamp(v + 2), 255)
+                    ps[x, y] = (45, 45, 45, 255)
+
+    w_diff.save(OUT / "wheel_tire.png", "PNG")
+    w_spec.save(OUT / "wheel_tire_specular.png", "PNG")
+
+
 def gen_textures():
     OUT.mkdir(parents=True, exist_ok=True)
     g8, g16, g32 = _grid(11, 8), _grid(12, 16), _grid(13, 32)
@@ -132,21 +350,10 @@ def gen_textures():
         v = 70 + 26 * _smooth(g8, x, y) + 20 * _smooth(g32, x, y) + 18 * _hash01(x, y, 61)
         return (_clamp(30 + v * 0.35), _clamp(45 + v * 0.75), _clamp(24 + v * 0.30), 255)
 
-    def car_body(x, y):
-        stripe = 30 <= y % 256 < 62
-        n = _hash01(x, y, 71) * 16 - 8
-        if stripe:
-            rgb = (232 + n, 232 + n, 236 + n)
-        else:
-            rgb = (150 + n, 18 + n * 0.3, 24 + n * 0.4)
-        return tuple(_clamp(c) for c in rgb) + (255,)
-
     def pine_forest(x, y):
-        # Bark/needles texture: vertical strips with noise
         n = _hash01(x, y, 81) * 20 - 10
         base_g = 70 + 30 * _smooth(_grid(31, 8), x, y)
         base_b = 15 + 10 * _smooth(_grid(32, 16), x, y)
-        # Vertical grain
         stripe = (x // 32) % 4
         if stripe == 0:
             rgb = (_clamp(40 + n), _clamp(base_g + n * 0.5), _clamp(base_b + n * 0.3))
@@ -159,7 +366,6 @@ def gen_textures():
         return tuple(_clamp(c) for c in rgb) + (255,)
 
     def pine_forest_spec(x, y):
-        # Low specular for organic material
         v = _clamp(8 + 16 * _smooth(_grid(33, 8), x, y))
         return (v, v, v, 255)
 
@@ -168,9 +374,10 @@ def gen_textures():
     _png(OUT / "curb.png", curb)
     _png(OUT / "concrete.png", concrete)
     _png(OUT / "grass.png", grass)
-    _png(OUT / "car_body.png", car_body)
     _png(OUT / "pine_forest.png", pine_forest)
     _png(OUT / "pine_forest_specular.png", pine_forest_spec)
+    gen_car_and_wheel_textures()
+
 
 def to_gl(p):
     x, y, z = p
@@ -185,7 +392,20 @@ def bbox_gl(verts):
     }
 
 
+class SimpleMeshObject:
+    def __init__(self, name, verts, faces, material_key):
+        self.name = name
+        self.verts = list(verts)
+        self.faces = [list(f) for f in faces]
+        self.material_key = material_key
+        self.uvs = None
+        self.uv_scale = 4.0
+        self.location = (0.0, 0.0, 0.0)
+
+
 def new_object(name, verts, faces, material_key):
+    if not HAS_BPY:
+        return SimpleMeshObject(name, verts, faces, material_key)
     me = bpy.data.meshes.new(name)
     me.from_pydata(verts, [], faces)
     me.validate()
@@ -201,7 +421,9 @@ def new_object(name, verts, faces, material_key):
 
 
 def box_uv(ob, scale):
-    # shortcut: box-projected UVs for props; swap for per-face unwrap if stretching matters.
+    if not HAS_BPY:
+        ob.uv_scale = scale
+        return
     me = ob.data
     layer = me.uv_layers.new(name="UVMap")
     for poly in me.polygons:
@@ -219,6 +441,9 @@ def box_uv(ob, scale):
 
 
 def explicit_uv(ob, uvs):
+    if not HAS_BPY:
+        ob.uvs = list(uvs)
+        return
     me = ob.data
     layer = me.uv_layers.new(name="UVMap")
     for li in range(len(me.loops)):
@@ -226,6 +451,8 @@ def explicit_uv(ob, uvs):
 
 
 def recalc_normals(ob):
+    if not HAS_BPY:
+        return
     import bmesh
     bm = bmesh.new()
     bm.from_mesh(ob.data)
@@ -240,26 +467,67 @@ CUBE_FACES = [
 ]
 
 
-def add_box(verts, faces, center, size, rot_z=0.0):
+def add_box(verts, faces, center, size, rot_z=0.0, uvs=None, uv_rect=None):
     cx, cy, cz = center
     hx, hy, hz = size[0] / 2, size[1] / 2, size[2] / 2
     c, s = math.cos(rot_z), math.sin(rot_z)
     base = len(verts)
-    for lx, ly, lz in [
+    pts = [
         (-hx, -hy, -hz), (hx, -hy, -hz), (hx, hy, -hz), (-hx, hy, -hz),
         (-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz),
-    ]:
+    ]
+    for lx, ly, lz in pts:
         verts.append((cx + lx * c - ly * s, cy + lx * s + ly * c, cz + lz))
+        if uvs is not None:
+            u0, u1, v0, v1 = uv_rect if uv_rect is not None else (0.05, 0.95, 0.25, 0.55)
+            tn = (lx + hx) / max(size[0], 1e-4)
+            vn = (lz + hz) / max(size[2], 1e-4)
+            uvs.append((u0 + tn * (u1 - u0), v0 + vn * (v1 - v0)))
     faces.extend([[base + i for i in f] for f in CUBE_FACES])
 
 
-def add_cylinder(verts, faces, center, radius, length, axis="Z", segments=16):
+def add_loft_x(verts, faces, uvs, x0, y0, z0, w0, h0, x1, y1, z1, w1, h1, uv_rect):
+    """Add a sculpted 8-vertex lofted section along X (in Blender coords: X forward, Y left, Z up)."""
     base = len(verts)
+    u0, u1, v0, v1 = uv_rect
+    sections = [
+        (x0, y0, z0, w0 * 0.5, h0 * 0.5, u0),
+        (x1, y1, z1, w1 * 0.5, h1 * 0.5, u1),
+    ]
+    for x, yc, zc, hy, hz, uu in sections:
+        ring = [
+            (x, yc - hy, zc - hz, v0),
+            (x, yc + hy, zc - hz, v0 + 0.33 * (v1 - v0)),
+            (x, yc + hy, zc + hz, v1),
+            (x, yc - hy, zc + hz, v0 + 0.67 * (v1 - v0)),
+        ]
+        for vx, vy, vz, vv in ring:
+            verts.append((vx, vy, vz))
+            if uvs is not None:
+                uvs.append((uu, vv))
+    # Connect back ring (base+0..3) and front ring (base+4..7) with outward normals
+    faces.extend([
+        [base + 0, base + 3, base + 2, base + 1],
+        [base + 4, base + 5, base + 6, base + 7],
+        [base + 0, base + 1, base + 5, base + 4],
+        [base + 1, base + 2, base + 6, base + 5],
+        [base + 2, base + 3, base + 7, base + 6],
+        [base + 3, base + 0, base + 4, base + 7],
+    ])
+
+
+def add_cylinder(verts, faces, center, radius, length, axis="Z", segments=16, uvs=None, uv_rect=None):
+    base = len(verts)
+    u0, u1, v0, v1 = uv_rect if uv_rect is not None else (0.0, 1.0, 0.0, 1.0)
     for k in range(segments):
         a = 2 * math.pi * k / segments
         u, v = math.cos(a) * radius, math.sin(a) * radius
         verts.append((u, v, -length / 2))
         verts.append((u, v, length / 2))
+        if uvs is not None:
+            uu = u0 + (k / segments) * (u1 - u0)
+            uvs.append((uu, v0))
+            uvs.append((uu, v1))
     for k in range(segments):
         k2 = (k + 1) % segments
         faces.append([base + 2 * k, base + 2 * k2, base + 2 * k2 + 1, base + 2 * k + 1])
@@ -291,8 +559,6 @@ def _oriented(verts, face, target):
     return face if n[0] * target[0] + n[1] * target[1] + n[2] * target[2] >= 0 else list(reversed(face))
 
 
-# Control points, rotated so index 0 is the start/finish line. main.cpp rebuilds
-# this same Catmull-Rom curve, so it must receive the control points, not a subsample.
 WAYPOINTS = [
     (0, -40), (20, -40), (90, -40), (150, -40), (190, -15), (200, 25),
     (185, 65), (150, 90), (105, 105), (60, 100), (20, 80), (-15, 55),
@@ -358,6 +624,9 @@ def build_ribbon(nodes, inner_off, outer_off, z, u_scale, material_key, name, fa
             uvs.extend(((dist / u_scale, 0.0), (dist / u_scale, 1.0)))
         for i in range(n):
             j = (i + 1) % n
+            # Leave curb flush across the Pit Lane entry/box/exit on the pit side (side == -1)
+            if side == -1 and nodes[i][1] < -38.0 and -56.0 <= nodes[i][0] <= 56.0:
+                continue
             i0, i1 = base + 2 * i, base + 2 * i + 1
             j0, j1 = base + 2 * j, base + 2 * j + 1
             faces.append(_oriented(verts, [i0, j0, j1, i1], (0, 0, 1) if face_up else (0, 0, -1)))
@@ -367,6 +636,8 @@ def build_ribbon(nodes, inner_off, outer_off, z, u_scale, material_key, name, fa
 
 
 def build_barriers(nodes):
+    """Build concrete barriers around the circuit, leaving an open Pit Lane & Pit Box apron
+    in front of the pit building (X in [-58, 58], Y = -50) enclosed by angled wing barriers at X = ±58..66."""
     verts, faces, boxes = [], [], []
     n = len(nodes)
     for side in (1, -1):
@@ -377,6 +648,11 @@ def build_barriers(nodes):
                 verts.append((x + lx * off, y + ly * off, WALL_HEIGHT))
         for i in range(n):
             j = (i + 1) % n
+            mx = 0.5 * (nodes[i][0] + nodes[j][0])
+            my = 0.5 * (nodes[i][1] + nodes[j][1])
+            # Open the outer barrier in front of the pit building so cars can enter the Pit Lane & Pit Box
+            if side == -1 and my < -38.0 and -58.0 <= mx <= 58.0:
+                continue
             i0, j0 = base + 4 * i, base + 4 * j
             ib_i, it_i, ob_i, ot_i = i0, i0 + 1, i0 + 2, i0 + 3
             ib_j, it_j, ob_j, ot_j = j0, j0 + 1, j0 + 2, j0 + 3
@@ -386,6 +662,13 @@ def build_barriers(nodes):
             faces.append(_oriented(verts, [it_i, it_j, ot_j, ot_i], (0, 0, 1)))
             seg = [verts[i0 + k] for k in range(4)] + [verts[j0 + k] for k in range(4)]
             boxes.append(bbox_gl(seg))
+
+    # Add two Pit Lane end-wall barriers closing the apron at X = -61 and X = +61 (from Y=-50 to Y=-59.4)
+    for end_x in (-60.5, 60.5):
+        b_start = len(verts)
+        add_box(verts, faces, (end_x, -54.7, WALL_HEIGHT * 0.5), (0.5, 9.6, WALL_HEIGHT))
+        boxes.append(bbox_gl(verts[b_start:]))
+
     ob = new_object("barriers", verts, faces, "barriers")
     box_uv(ob, 4.0)
     return ob, boxes
@@ -394,13 +677,11 @@ def build_barriers(nodes):
 def build_ground():
     verts = [(-1000, -1000, 0), (1000, -1000, 0), (1000, 1000, 0), (-1000, 1000, 0)]
     faces = [[0, 1, 2, 3]]
+    uvs = [(-50.0, -50.0), (50.0, -50.0), (50.0, 50.0), (-50.0, 50.0)]
     ob = new_object("ground", verts, faces, "ground")
-    me = ob.data
-    layer = me.uv_layers.new(name="UVMap")
-    for li in range(len(me.loops)):
-        co = me.vertices[me.loops[li].vertex_index].co
-        layer.data[li].uv = (co.x / 20.0, co.y / 20.0)
+    explicit_uv(ob, uvs)
     return ob
+
 
 def build_pit_building():
     verts, faces = [], []
@@ -424,15 +705,23 @@ def build_grandstand():
 
 
 def build_start_bridge():
+    """Start/finish gantry spanning completely clear over both the track (Y=-47..-33)
+    and the pit lane apron (Y=-58..-47), with lateral pillars only outside the asphalt."""
     verts, faces = [], []
-    for y in (-52.5, -27.5):
-        add_box(verts, faces, (0, y, 4.5), (1.4, 1.4, 9))
-    add_box(verts, faces, (0, -40, 9.4), (2.4, 30, 1.2))
+    pillar_boxes = []
+    # Inner pillar at Y=-27.5 (Z_gl = 27.5) and outer pillar at Y=-58.5 (Z_gl = 58.5, against pit building line)
+    for y in (-58.5, -27.5):
+        p_start = len(verts)
+        add_box(verts, faces, (0, y, 4.5), (1.4, 1.4, 9.0))
+        pillar_boxes.append(bbox_gl(verts[p_start:]))
+    beam_start = len(verts)
+    add_box(verts, faces, (0, -43.0, 9.4), (2.4, 33.0, 1.2))
     for i in range(5):
         add_box(verts, faces, (0, -48 + i * 4, 8.35), (2.6, 1.8, 0.7))
+    overhead_box = bbox_gl(verts[beam_start:])
     ob = new_object("start_bridge", verts, faces, "start_bridge")
     box_uv(ob, 4.0)
-    return ob, bbox_gl(verts)
+    return ob, overhead_box, pillar_boxes
 
 
 def build_light_poles(nodes):
@@ -452,44 +741,39 @@ def build_light_poles(nodes):
 
 
 def build_pine_forest(nodes):
-    """Low-poly pine forest: trunk cylinder + 3 stacked cones per tree.
-    Placed on both sides of track, outside barrier + runoff zone.
-    Single mesh, 1 material, ~150 tris/tree."""
     verts, faces = [], []
     rng = random.Random(2024)
-    # Distance from centerline to start placing trees (outside barriers + runoff)
-    inner_offset = BARRIER_OFFSET + 4.0   # just outside barrier
-    outer_offset = BARRIER_OFFSET + 28.0  # forest depth
-    spacing = 6.0                         # distance between trees along track
-    
+    inner_offset = BARRIER_OFFSET + 4.0
+    outer_offset = BARRIER_OFFSET + 28.0
+    spacing = 6.0
+
     n = len(nodes)
     tree_positions = []
-    
+
     for side in (1, -1):
         dist_accum = 0.0
         for i in range(n):
             x, y, tx, ty, lx, ly, dist = nodes[i]
-            # Next node for segment length
             j = (i + 1) % n
             nx, ny = nodes[j][0], nodes[j][1]
             seg_len = math.hypot(nx - x, ny - y)
-            
-            # Place trees along this segment
+
             while dist_accum < seg_len:
                 t = dist_accum / seg_len
                 bx = x + (nx - x) * t
                 by = y + (ny - y) * t
-                # Offset perpendicular to track
                 off = inner_offset + rng.uniform(0, outer_offset - inner_offset)
                 tx_pos = bx + lx * side * off
                 ty_pos = by + ly * side * off
-                tree_positions.append((tx_pos, ty_pos, rng.uniform(0, 2*math.pi)))
+                in_grandstand = (-84.0 <= tx_pos <= 84.0 and -29.0 <= ty_pos <= -4.0)
+                in_pit = (-77.0 <= tx_pos <= 77.0 and -81.0 <= ty_pos <= -46.0)
+                in_bridge = (-4.0 <= tx_pos <= 4.0 and -60.0 <= ty_pos <= -22.0)
+                if not (in_grandstand or in_pit or in_bridge):
+                    tree_positions.append((tx_pos, ty_pos, rng.uniform(0, 2 * math.pi)))
                 dist_accum += spacing
             dist_accum -= seg_len
-    
-    # Build each tree: trunk + 3 foliage cones
+
     for tx, ty, rot in tree_positions:
-        # Trunk: cylinder at base
         trunk_h = rng.uniform(3.5, 5.0)
         trunk_r = rng.uniform(0.12, 0.18)
         base = len(verts)
@@ -501,17 +785,15 @@ def build_pine_forest(nodes):
             verts.append((tx + u, ty + v, trunk_h))
         for k in range(segments):
             k2 = (k + 1) % segments
-            faces.append([base + 2*k, base + 2*k2, base + 2*k2 + 1, base + 2*k + 1])
-        faces.append([base + 2*k + 1 for k in range(segments)])  # top cap
-        faces.append([base + 2*k for k in range(segments)][::-1])  # bottom cap
-        
-        # Foliage: 3 stacked cones
+            faces.append([base + 2 * k, base + 2 * k2, base + 2 * k2 + 1, base + 2 * k + 1])
+        faces.append([base + 2 * k + 1 for k in range(segments)])
+        faces.append([base + 2 * k for k in range(segments)][::-1])
+
         cone_h = trunk_h + rng.uniform(1.8, 2.5)
         for layer in range(3):
             layer_h = cone_h + layer * 1.4
             layer_r = 1.4 * (1.0 - layer * 0.28)
             cbase = len(verts)
-            # Cone center slightly above trunk
             cx, cy, cz = tx, ty, layer_h
             for k in range(segments):
                 a = 2 * math.pi * k / segments
@@ -520,39 +802,186 @@ def build_pine_forest(nodes):
                 verts.append((cx + u, cy + v, cz + 0.7))
             for k in range(segments):
                 k2 = (k + 1) % segments
-                faces.append([cbase + 2*k, cbase + 2*k2, cbase + 2*k2 + 1, cbase + 2*k + 1])
-            faces.append([cbase + 2*k + 1 for k in range(segments)])  # top
-            faces.append([cbase + 2*k for k in range(segments)][::-1])  # bottom
-    
+                faces.append([cbase + 2 * k, cbase + 2 * k2, cbase + 2 * k2 + 1, cbase + 2 * k + 1])
+            faces.append([cbase + 2 * k + 1 for k in range(segments)])
+            faces.append([cbase + 2 * k for k in range(segments)][::-1])
+
     ob = new_object("pine_forest", verts, faces, "pine_forest")
     box_uv(ob, 4.0)
     return ob, bbox_gl(verts)
 
 
-def build_car_body():
-    verts, faces = [], []
-    add_box(verts, faces, (2.75, 0, 0.18), (0.5, 1.95, 0.06))
-    add_box(verts, faces, (2.25, 0, 0.34), (0.9, 0.7, 0.16))
-    add_box(verts, faces, (0, 0, 0.35), (4.4, 1.1, 0.24))
-    add_box(verts, faces, (0.2, 0.62, 0.43), (1.5, 0.36, 0.28))
-    add_box(verts, faces, (0.2, -0.62, 0.43), (1.5, 0.36, 0.28))
-    add_box(verts, faces, (-0.25, 0, 0.62), (1.2, 0.7, 0.34))
-    add_box(verts, faces, (-1.3, 0, 0.57), (1.5, 0.65, 0.3))
-    add_box(verts, faces, (-2.2, 0, 1.02), (0.5, 1.7, 0.07))
-    add_box(verts, faces, (-2.2, 0.7, 0.78), (0.16, 0.16, 0.46))
-    add_box(verts, faces, (-2.2, -0.7, 0.78), (0.16, 0.16, 0.46))
-    ob = new_object("car_body", verts, faces, "car_body")
-    box_uv(ob, 2.0)
+def build_car_body(name="car_body", material_key="car_body"):
+    """Detailed low/mid-poly F1 car with sculpted nose, front wing + endplates, halo, driver helmet,
+    sidepods, underfloor + rear diffuser, airbox + shark fin, rear wing + DRS, and rear rain/ERS light."""
+    verts, faces, uvs = [], [], []
+
+    UV_CARBON = (0.04, 0.46, 0.04, 0.19)
+    UV_BODY = (0.06, 0.94, 0.25, 0.55)
+    UV_NOSE = (0.06, 0.35, 0.28, 0.54)
+    UV_WINGS = (0.06, 0.94, 0.60, 0.76)
+    UV_WING_TIP = (0.02, 0.16, 0.60, 0.76)
+    UV_HELMET = (0.05, 0.42, 0.80, 0.96)
+    UV_VISOR = (0.50, 0.82, 0.80, 0.96)
+    UV_RAIN_LED = (0.91, 0.97, 0.91, 0.97)
+
+    # 1. Front Wing: main plane + upper cascade flaps + nose pylons + sculpted endplates
+    add_box(verts, faces, (2.78, 0.0, 0.13), (0.48, 1.90, 0.04), uvs=uvs, uv_rect=UV_WINGS)
+    for side in (-1, 1):
+        add_box(verts, faces, (2.60, side * 0.56, 0.18), (0.38, 0.74, 0.04), rot_z=side * 0.08, uvs=uvs, uv_rect=UV_WINGS)
+        add_box(verts, faces, (2.48, side * 0.58, 0.22), (0.28, 0.68, 0.03), rot_z=side * 0.10, uvs=uvs, uv_rect=UV_WING_TIP)
+        # Front wing endplate + footplate
+        add_box(verts, faces, (2.66, side * 0.96, 0.23), (0.64, 0.04, 0.24), uvs=uvs, uv_rect=UV_WING_TIP)
+        add_box(verts, faces, (2.66, side * 0.99, 0.12), (0.62, 0.08, 0.03), uvs=uvs, uv_rect=UV_CARBON)
+        # Nose mounting pylon
+        add_box(verts, faces, (2.64, side * 0.13, 0.20), (0.26, 0.04, 0.12), uvs=uvs, uv_rect=UV_CARBON)
+
+    # 2. Sculpted Nose Cone & Monocoque Chassis (lofted sections from X=2.98 back to X=-0.45)
+    add_loft_x(verts, faces, uvs, 2.35, 0.0, 0.34, 0.42, 0.18, 2.98, 0.0, 0.23, 0.22, 0.09, UV_NOSE)
+    add_loft_x(verts, faces, uvs, 1.50, 0.0, 0.42, 0.56, 0.28, 2.35, 0.0, 0.34, 0.42, 0.18, UV_NOSE)
+    add_loft_x(verts, faces, uvs, 0.42, 0.0, 0.44, 0.66, 0.34, 1.50, 0.0, 0.42, 0.56, 0.28, UV_BODY)
+    add_loft_x(verts, faces, uvs, -0.50, 0.0, 0.42, 0.68, 0.32, 0.42, 0.0, 0.44, 0.66, 0.34, UV_BODY)
+
+    # 3. Carbon Underfloor, Bargeboards & Multi-Strake Rear Diffuser
+    add_box(verts, faces, (1.15, 0.0, 0.11), (0.85, 0.66, 0.04), uvs=uvs, uv_rect=UV_CARBON)
+    add_box(verts, faces, (-0.38, 0.0, 0.12), (2.55, 1.62, 0.05), uvs=uvs, uv_rect=UV_CARBON)
+    for side in (-1, 1):
+        # Floor edge winglet / bargeboard
+        add_box(verts, faces, (0.76, side * 0.74, 0.26), (0.48, 0.05, 0.24), rot_z=side * 0.12, uvs=uvs, uv_rect=UV_CARBON)
+    # Rear Diffuser ramp + 4 vertical diffuser strakes
+    add_loft_x(verts, faces, uvs, -2.36, 0.0, 0.23, 1.14, 0.24, -1.65, 0.0, 0.14, 1.04, 0.08, UV_CARBON)
+    for y_strake in (-0.52, -0.20, 0.20, 0.52):
+        add_box(verts, faces, (-2.04, y_strake, 0.20), (0.64, 0.03, 0.18), uvs=uvs, uv_rect=UV_CARBON)
+
+    # 4. Sculpted Sidepods (High inlet + undercut + rear coke-bottle taper)
+    for side in (-1, 1):
+        # Front radiator intake frame
+        add_box(verts, faces, (0.50, side * 0.58, 0.44), (0.10, 0.44, 0.24), uvs=uvs, uv_rect=UV_CARBON)
+        # Forward sidepod body
+        add_loft_x(verts, faces, uvs, -0.20, side * 0.58, 0.43, 0.52, 0.32, 0.48, side * 0.58, 0.44, 0.48, 0.28, UV_BODY)
+        # Middle downwash section
+        add_loft_x(verts, faces, uvs, -1.00, side * 0.48, 0.37, 0.44, 0.26, -0.20, side * 0.58, 0.43, 0.52, 0.32, UV_BODY)
+        # Rear coke-bottle taper
+        add_loft_x(verts, faces, uvs, -1.72, side * 0.30, 0.33, 0.28, 0.20, -1.00, side * 0.48, 0.37, 0.44, 0.26, UV_BODY)
+
+    # 5. Cockpit Coaming, Driver Helmet & Titanium Halo
+    add_box(verts, faces, (-0.06, 0.0, 0.56), (0.78, 0.44, 0.06), uvs=uvs, uv_rect=UV_VISOR)
+    for side in (-1, 1):
+        add_box(verts, faces, (-0.08, side * 0.27, 0.64), (0.82, 0.08, 0.12), uvs=uvs, uv_rect=UV_CARBON)
+    # Driver shoulders + Helmet shell + Dark Visor
+    add_box(verts, faces, (-0.08, 0.0, 0.63), (0.28, 0.36, 0.10), uvs=uvs, uv_rect=UV_HELMET)
+    add_loft_x(verts, faces, uvs, -0.22, 0.0, 0.74, 0.24, 0.20, 0.04, 0.0, 0.74, 0.22, 0.18, UV_HELMET)
+    add_box(verts, faces, (0.02, 0.0, 0.75), (0.12, 0.23, 0.08), uvs=uvs, uv_rect=UV_VISOR)
+    # Halo: central front pillar + curved side protection hoops
+    add_loft_x(verts, faces, uvs, 0.26, 0.0, 0.83, 0.07, 0.06, 0.40, 0.0, 0.62, 0.06, 0.06, UV_CARBON)
+    for side in (-1, 1):
+        add_loft_x(verts, faces, uvs, 0.00, side * 0.24, 0.82, 0.06, 0.06, 0.26, 0.0, 0.83, 0.07, 0.06, UV_CARBON)
+        add_loft_x(verts, faces, uvs, -0.46, side * 0.26, 0.71, 0.07, 0.07, 0.00, side * 0.24, 0.82, 0.06, 0.06, UV_CARBON)
+
+    # 6. Airbox Roll Hoop, T-Cam, Tapered Engine Cover & Shark Fin
+    add_box(verts, faces, (-0.36, 0.0, 0.88), (0.10, 0.24, 0.20), uvs=uvs, uv_rect=UV_CARBON)
+    add_loft_x(verts, faces, uvs, -0.88, 0.0, 0.82, 0.38, 0.34, -0.38, 0.0, 0.85, 0.34, 0.32, UV_BODY)
+    add_loft_x(verts, faces, uvs, -1.88, 0.0, 0.56, 0.22, 0.24, -0.88, 0.0, 0.82, 0.38, 0.34, UV_BODY)
+    # Overhead T-Cam
+    add_box(verts, faces, (-0.42, 0.0, 1.04), (0.10, 0.05, 0.08), uvs=uvs, uv_rect=UV_CARBON)
+    add_box(verts, faces, (-0.42, 0.0, 1.08), (0.08, 0.28, 0.03), uvs=uvs, uv_rect=UV_WING_TIP)
+    # Shark fin
+    add_box(verts, faces, (-1.34, 0.0, 0.84), (1.12, 0.04, 0.26), uvs=uvs, uv_rect=UV_WINGS)
+
+    # 7. Front & Rear Suspension Wishbones
+    for axle_x in (1.50, -1.50):
+        for side in (-1, 1):
+            for z_arm in (0.31, 0.41):
+                add_box(verts, faces, (axle_x, side * 0.52, z_arm), (0.07, 0.52, 0.03), rot_z=side * 0.08, uvs=uvs, uv_rect=UV_CARBON)
+                add_box(verts, faces, (axle_x - 0.14, side * 0.52, z_arm), (0.06, 0.54, 0.03), rot_z=-side * 0.18, uvs=uvs, uv_rect=UV_CARBON)
+
+    # 8. Rear Wing: Swan-neck pillars, Beam Wing, Main Plane, DRS Flap & Endplates
+    for side in (-1, 1):
+        add_box(verts, faces, (-2.04, side * 0.08, 0.72), (0.24, 0.04, 0.38), uvs=uvs, uv_rect=UV_CARBON)
+        add_box(verts, faces, (-2.22, side * 0.56, 0.78), (0.54, 0.04, 0.62), uvs=uvs, uv_rect=UV_WINGS)
+    add_box(verts, faces, (-2.18, 0.0, 0.57), (0.28, 1.06, 0.04), uvs=uvs, uv_rect=UV_WINGS)
+    add_box(verts, faces, (-2.22, 0.0, 0.90), (0.38, 1.10, 0.05), uvs=uvs, uv_rect=UV_WINGS)
+    add_box(verts, faces, (-2.32, 0.0, 1.02), (0.26, 1.10, 0.05), uvs=uvs, uv_rect=UV_WING_TIP)
+    add_box(verts, faces, (-2.24, 0.0, 0.98), (0.22, 0.07, 0.12), uvs=uvs, uv_rect=UV_CARBON)
+
+    # 9. Rear Crash Structure & Pulsing Red Rain / ERS Light (mapped to UV_RAIN_LED: u,v in [0.91, 0.97])
+    add_box(verts, faces, (-2.22, 0.0, 0.37), (0.34, 0.16, 0.18), uvs=uvs, uv_rect=UV_CARBON)
+    add_box(verts, faces, (-2.41, 0.0, 0.37), (0.06, 0.11, 0.16), uvs=uvs, uv_rect=UV_RAIN_LED)
+
+    ob = new_object(name, verts, faces, material_key)
+    explicit_uv(ob, uvs)
     return ob
 
 
 def build_wheel(name):
-    verts, faces = [], []
-    add_cylinder(verts, faces, (0, 0, 0), 0.36, 0.3, axis="Y", segments=16)
+    """Sculpted symmetric F1 wheel centered strictly at (0, 0, 0) for T * R_steer * R_spin.
+    Includes outer tire tread, beveled shoulders, and recessed rim hubs on both sides."""
+    verts, faces, uvs = [], [], []
+    segments = 16
+    r_tread = 0.36
+    r_shoulder = 0.335
+    r_rim = 0.22
+    y_tread = 0.14
+    y_side = 0.16
+    y_rim = 0.135
+
+    # Outer tread cylinder + left/right beveled tire shoulders
+    rings = [
+        (-y_rim, r_rim),
+        (-y_side, r_shoulder),
+        (-y_tread, r_tread),
+        (y_tread, r_tread),
+        (y_side, r_shoulder),
+        (y_rim, r_rim),
+    ]
+    ring_bases = []
+    for r_idx, (yy, rr) in enumerate(rings):
+        base = len(verts)
+        ring_bases.append(base)
+        for k in range(segments):
+            a = 2 * math.pi * k / segments
+            vx, vz = math.cos(a) * rr, math.sin(a) * rr
+            verts.append((vx, yy, vz))
+            if r_idx in (2, 3):
+                u = 0.05 + 0.40 * (0.0 if r_idx == 2 else 1.0)
+                v = k / segments
+            else:
+                rad_norm = rr / r_tread
+                u = 0.75 + math.cos(a) * 0.23 * rad_norm
+                v = 0.50 + math.sin(a) * 0.23 * rad_norm
+            uvs.append((u, v))
+
+    for r_idx in range(len(rings) - 1):
+        b0 = ring_bases[r_idx]
+        b1 = ring_bases[r_idx + 1]
+        for k in range(segments):
+            k2 = (k + 1) % segments
+            faces.append([b0 + k, b1 + k, b1 + k2, b0 + k2])
+
+    # Recessed wheel rim disk caps on both sides (-y_rim and +y_rim) with radial UVs
+    for side_idx, (b_ring, yy, flip) in enumerate([(ring_bases[0], -y_rim, True), (ring_bases[-1], y_rim, False)]):
+        hub_base = len(verts)
+        for k in range(segments):
+            a = 2 * math.pi * k / segments
+            vx, vz = math.cos(a) * r_rim, math.sin(a) * r_rim
+            verts.append((vx, yy, vz))
+            rad_norm = r_rim / r_tread
+            uvs.append((0.75 + math.cos(a) * 0.23 * rad_norm, 0.50 + math.sin(a) * 0.23 * rad_norm))
+        center_idx = len(verts)
+        verts.append((0.0, yy, 0.0))
+        uvs.append((0.75, 0.50))
+        for k in range(segments):
+            k2 = (k + 1) % segments
+            if flip:
+                faces.append([center_idx, hub_base + k2, hub_base + k])
+            else:
+                faces.append([center_idx, hub_base + k, hub_base + k2])
+
     ob = new_object(name, verts, faces, "wheels")
     recalc_normals(ob)
-    box_uv(ob, 1.0)
+    explicit_uv(ob, uvs)
     return ob
+
 
 def build_track(nodes):
     verts, uvs, faces = [], [], []
@@ -564,6 +993,20 @@ def build_track(nodes):
     for i in range(n):
         j = (i + 1) % n
         faces.append([2 * i, 2 * i + 1, 2 * j + 1, 2 * j])
+
+    # Add paved Pit Lane & Pit Box asphalt apron in front of the pit building (X in [-61, 61], Y in [-59.5, -47.0])
+    apron_base = len(verts)
+    apron_pts = [
+        (-61.0, -47.0, 0.02),
+        (61.0, -47.0, 0.02),
+        (61.0, -59.5, 0.02),
+        (-61.0, -59.5, 0.02),
+    ]
+    for px, py, pz in apron_pts:
+        verts.append((px, py, pz))
+        uvs.append((px / 6.0, (py + 47.0) / 6.0))
+    faces.append(_oriented(verts, [apron_base + 0, apron_base + 1, apron_base + 2, apron_base + 3], (0, 0, 1)))
+
     ob = new_object("track", verts, faces, "track")
     explicit_uv(ob, uvs)
     return ob
@@ -576,7 +1019,52 @@ def merge_boxes(boxes):
     }
 
 
+def _export_obj_standalone(ob, path):
+    """Export SimpleMeshObject directly to OpenGL-coordinate OBJ (X'=X, Y'=Z, Z'=-Y)."""
+    gl_verts = []
+    for x, y, z in ob.verts:
+        gl_verts.append((x, z, -y))
+
+    if ob.uvs is not None and len(ob.uvs) == len(ob.verts):
+        gl_uvs = list(ob.uvs)
+    else:
+        scale = ob.uv_scale or 4.0
+        gl_uvs = []
+        for x, y, z in ob.verts:
+            ax, ay, az = abs(x), abs(y), abs(z)
+            if ax >= ay and ax >= az:
+                u, v = y / scale, z / scale
+            elif ay >= az:
+                u, v = x / scale, z / scale
+            else:
+                u, v = x / scale, y / scale
+            gl_uvs.append((u, v))
+
+    mtl_name = f"{ob.material_key}.mtl"
+    mat_name = f"mat_{ob.material_key}"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("# generated by generate_f1_scene.py\n")
+        f.write(f"mtllib {mtl_name}\n")
+        f.write(f"o {ob.name}\n")
+        for vx, vy, vz in gl_verts:
+            f.write(f"v {vx:.6f} {vy:.6f} {vz:.6f}\n")
+        for u, v in gl_uvs:
+            f.write(f"vt {u:.6f} {v:.6f}\n")
+        for face in ob.faces:
+            nx, ny, nz = _normal(gl_verts, face)
+            length = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+            f.write(f"vn {nx / length:.6f} {ny / length:.6f} {nz / length:.6f}\n")
+        f.write(f"usemtl {mat_name}\n")
+        for fi, face in enumerate(ob.faces):
+            for i in range(1, len(face) - 1):
+                tri = (face[0], face[i], face[i + 1])
+                f.write("f " + " ".join(f"{vi + 1}/{vi + 1}/{fi + 1}" for vi in tri) + "\n")
+
+
 def export_obj(ob, path):
+    if not HAS_BPY:
+        _export_obj_standalone(ob, path)
+        return
     bpy.ops.object.select_all(action="DESELECT")
     ob.select_set(True)
     bpy.context.view_layer.objects.active = ob
@@ -597,12 +1085,12 @@ def finalize_mtl(obj_path, material_key):
     text = obj_path.read_text(encoding="utf-8", errors="ignore")
     mtllib = re.search(r"^mtllib\s+(.+?)\s*$", text, re.M)
     usemtl = re.search(r"^usemtl\s+(.+?)\s*$", text, re.M)
-    mat_name = usemtl.group(1).strip() if usemtl else material_key
-    mtl_name = os.path.basename((mtllib.group(1).strip() if mtllib else material_key + ".mtl").replace("\\", "/"))
-    prefix = ""
+    mat_name = usemtl.group(1).strip() if usemtl else "mat_" + material_key
+    mtl_name = f"{obj_path.stem}.mtl"
     if mtllib and mtllib.group(1).strip() != mtl_name:
         text = re.sub(r"^mtllib\s+.+?$", "mtllib " + mtl_name, text, count=1, flags=re.M)
         obj_path.write_text(text, encoding="utf-8")
+    prefix = ""
     if not mtllib:
         prefix += "mtllib " + mtl_name + "\n"
     if not usemtl:
@@ -640,7 +1128,10 @@ def strip_mtl_paths():
             lines.append(line)
         mtl.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+
 def setup_night_world():
+    if not HAS_BPY:
+        return
     world = bpy.data.worlds.new("night")
     bpy.context.scene.world = world
     world.use_nodes = True
@@ -651,6 +1142,8 @@ def setup_night_world():
 
 
 def add_lights(heads):
+    if not HAS_BPY:
+        return
     scene = bpy.context.scene
     for i, hp in enumerate(heads):
         data = bpy.data.lights.new(f"flood_{i}", type="POINT")
@@ -669,8 +1162,12 @@ def add_lights(heads):
 
 
 def verify():
-    textures = ["asphalt.png", "asphalt_specular.png", "curb.png", "concrete.png", "grass.png", "car_body.png",
-                "pine_forest.png", "pine_forest_specular.png"]
+    textures = [
+        "asphalt.png", "asphalt_specular.png", "curb.png", "concrete.png", "grass.png",
+        "car_body.png", "car_body_2.png", "car_body_3.png", "car_body_specular.png",
+        "wheel_tire.png", "wheel_tire_specular.png",
+        "pine_forest.png", "pine_forest_specular.png",
+    ]
     for name in textures:
         path = OUT / name
         assert path.exists(), name
@@ -711,8 +1208,11 @@ def verify():
 
 
 def main():
-    print("Blender", bpy.app.version_string)
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+    if HAS_BPY:
+        print("Blender", bpy.app.version_string)
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+    else:
+        print("Running standalone Python F1 scene generator")
     OUT.mkdir(parents=True, exist_ok=True)
     gen_textures()
     setup_night_world()
@@ -724,23 +1224,27 @@ def main():
     objs["barriers"], barrier_boxes = build_barriers(nodes)
     objs["pit_building"], pit_box = build_pit_building()
     objs["grandstand"], grandstand_box = build_grandstand()
-    objs["start_bridge"], bridge_box = build_start_bridge()
+    objs["start_bridge"], bridge_overhead_box, bridge_pillar_boxes = build_start_bridge()
     objs["light_poles"], heads = build_light_poles(nodes)
     objs["ground"] = build_ground()
-    objs["car_body"] = build_car_body()
+    objs["car_body"] = build_car_body("car_body", "car_body")
+    objs["car_body_2"] = build_car_body("car_body_2", "car_body_2")
+    objs["car_body_3"] = build_car_body("car_body_3", "car_body_3")
     for name in WHEEL_POSITIONS:
         objs[name] = build_wheel(name)
     objs["pine_forest"], pine_box = build_pine_forest(nodes)
 
     for name in EXPORTS:
+        mat_key = "wheels" if name.startswith("wheel_") else name
         export_obj(objs[name], OUT / f"{name}.obj")
-        finalize_mtl(OUT / f"{name}.obj", "wheels" if name.startswith("wheel_") else name)
+        finalize_mtl(OUT / f"{name}.obj", mat_key)
     strip_mtl_paths()
 
-    objs["car_body"].location = (0, -40, 0)
-    for name, pos in WHEEL_POSITIONS.items():
-        objs[name].location = (pos[0], -40 + pos[1], pos[2])
-    add_lights(heads)
+    if HAS_BPY:
+        objs["car_body"].location = (0, -40, 0)
+        for name, pos in WHEEL_POSITIONS.items():
+            objs[name].location = (pos[0], -40 + pos[1], pos[2])
+        add_lights(heads)
 
     waypoints = [to_gl((x, y, 0.0)) for x, y in WAYPOINTS]
     coords = {
@@ -756,20 +1260,24 @@ def main():
         "wheel_centers_gl": {name: to_gl(pos) for name, pos in WHEEL_POSITIONS.items()},
         "wheel_axle_gl": [0.0, 0.0, 1.0],
         "waypoints_gl": waypoints,
+        "pit_box_gl": {
+            "center": [18.0, 0.0, 53.5],
+            "min": [11.0, 0.0, 50.5],
+            "max": [25.0, 4.5, 56.5],
+        },
         "aabb": {
             "barriers": merge_boxes(barrier_boxes),
             "barrier_segments": barrier_boxes,
             "pit_building": pit_box,
             "grandstand": grandstand_box,
-            "start_bridge": bridge_box,
+            "start_bridge": bridge_overhead_box,
+            "start_bridge_pillars": bridge_pillar_boxes,
             "pine_forest": pine_box,
         },
     }
     (OUT / "scene_coords.json").write_text(json.dumps(coords, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(coords, indent=2))
     verify()
 
 
 if __name__ == "__main__":
     main()
-

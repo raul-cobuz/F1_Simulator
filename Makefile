@@ -1,0 +1,27 @@
+CXX      := g++
+CXXFLAGS := -std=c++17 -O2 -Ithird_party/imgui
+LDFLAGS  := -lGLEW -lglfw -lGL -lm -pthread -ldl
+
+APP_SRCS   := $(wildcard *.cpp)
+IMGUI_SRCS := $(wildcard third_party/imgui/*.cpp)
+SRCS       := $(APP_SRCS) $(IMGUI_SRCS)
+OBJ_DIR    := build
+OBJS       := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(SRCS))
+TARGET     := opengl_app
+
+.PHONY: all clean run
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(CXX) $(OBJS) -o $@ $(LDFLAGS)
+
+$(OBJ_DIR)/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+run: $(TARGET)
+	./$(TARGET)
+
+clean:
+	rm -rf $(OBJ_DIR) $(TARGET) *.o third_party/imgui/*.o
