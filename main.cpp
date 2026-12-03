@@ -150,20 +150,32 @@ GLint skyPollutionLoc;
 const int CAR_COUNT = 4;
 const glm::vec3 PIT_BOX_CENTER(18.0f, 0.0f, 53.5f);
 const float PIT_STOP_DURATION = 2.8f;
-const float TIRE_BOOST_DURATION = 25.0f;
-
 struct TireCompoundInfo {
     const char* name;
     glm::vec3 color;
-    float speedMultiplier;
+    // Grip at 0%, 10%, 35%, 60% and 100% surface water.
+    std::array<float, 5> grip;
+    float serviceDistance; // metres at nominal load
 };
 
-const std::array<TireCompoundInfo, 4> TIRE_COMPOUNDS{{
-    {"Soft (Red)",      {1.00f, 0.14f, 0.12f}, 1.20f},
-    {"Medium (Yellow)", {1.00f, 0.84f, 0.06f}, 1.15f},
-    {"Hard (White)",    {0.94f, 0.96f, 1.00f}, 1.10f},
-    {"Inter (Green)",   {0.12f, 0.90f, 0.34f}, 1.16f}
+const std::array<TireCompoundInfo, 5> TIRE_COMPOUNDS{{
+    {"Soft (Red)",      {1.00f, 0.14f, 0.12f}, {1.10f, 0.98f, 0.56f, 0.27f, 0.13f},  6500.0f},
+    {"Medium (Yellow)", {1.00f, 0.84f, 0.06f}, {1.00f, 0.92f, 0.53f, 0.25f, 0.12f}, 10000.0f},
+    {"Hard (White)",    {0.94f, 0.96f, 1.00f}, {0.93f, 0.86f, 0.50f, 0.23f, 0.11f}, 15500.0f},
+    {"Inter (Green)",   {0.12f, 0.90f, 0.34f}, {0.80f, 0.98f, 0.99f, 0.89f, 0.40f}, 10000.0f},
+    {"Wet (Blue)",      {0.12f, 0.45f, 1.00f}, {0.65f, 0.73f, 0.82f, 0.89f, 0.86f}, 11000.0f}
 }};
+
+float surfaceGrip(const TireCompoundInfo& tire, float wetness) {
+    constexpr std::array<float, 5> water{{0.0f, 0.10f, 0.35f, 0.60f, 1.0f}};
+    for (size_t i = 1; i < water.size(); ++i) {
+        if (wetness <= water[i]) {
+            float t = glm::smoothstep(water[i - 1], water[i], wetness);
+            return glm::mix(tire.grip[i - 1], tire.grip[i], t);
+        }
+    }
+    return tire.grip.back();
+}
 
 struct CarSnapshot {
     glm::vec3 position{0.0f};
@@ -173,6 +185,8 @@ struct CarSnapshot {
     float steerAngle = 0.0f;
     float wheelSpin = 0.0f;
 };
+
+enum class PitRoute { Racing, Entering, Leaving };
 
 struct CarState {
     glm::mat4 pose{1.0f};
@@ -193,6 +207,7 @@ struct CarState {
     float roll = 0.0f;
     float pitch = 0.0f;
     float scale = 1.0f;
+    float laneVelocity = 0.0f;
     float aiLane = 0.0f;
     float overtakeTimer = 0.0f;
     float overtakeLane = 0.0f;
@@ -206,16 +221,31 @@ struct CarState {
     int liveryIndex = 0;
     int tireCompound = 0;
     int nextTireCompound = 1;
+    PitRoute pitRoute = PitRoute::Racing;
+    glm::vec3 pitEntryPos{0.0f};
+    float pitMergeDistance = 0.0f;
     bool pitStopActive = false;
     bool pitStopTireChanged = false;
     float pitStopTimer = 0.0f;
     float pitStopCooldown = 0.0f;
-    float tireBoostTimer = 0.0f;
+    float tireWear = 0.0f;
     int pitStopsCompleted = 0;
     glm::vec3 pitStartPos{0.0f};
     float pitStartYaw = 0.0f;
     CarSnapshot prev;
 };
+
+float tireGrip(const CarState& car, float wetness) {
+    return surfaceGrip(TIRE_COMPOUNDS[car.tireCompound], wetness)
+         * (1.0f - 0.32f * glm::smoothstep(0.15f, 1.0f, car.tireWear));
+}
+
+void wearTires(CarState& car, float wetness, float distance, float load) {
+    const auto& tire = TIRE_COMPOUNDS[car.tireCompound];
+    float mismatch = std::max(0.0f, 1.0f - surfaceGrip(tire, wetness));
+    float wear = distance * (1.0f + 2.0f * mismatch + glm::clamp(load, 0.0f, 2.0f));
+    car.tireWear = std::min(1.0f, car.tireWear + wear / tire.serviceDistance);
+}
 
 struct CarSetup {
     float speed;
@@ -866,9 +896,21 @@ bool isInsidePitLane(const glm::vec3& pos) {
     return pos.x >= -58.0f && pos.x <= 58.0f && pos.z >= 47.0f && pos.z <= 58.8f;
 }
 
+bool pitOccupied(const CarState& requester) {
+    // A player already parked in the box gets serviced before an incoming AI.
+    bool playerInBox = requester.manual && isInsidePitBox(glm::vec3(requester.pose[3]));
+    for (const CarState& other : cars) {
+        if (&other == &requester) continue;
+        if ((other.pitRoute != PitRoute::Racing && !playerInBox) || other.pitStopActive ||
+            (other.manual && isInsidePitBox(glm::vec3(other.pose[3])))) return true;
+    }
+    return false;
+}
+
 void startPitStop(int carIndex, bool snapToBox) {
     if (carIndex < 0 || carIndex >= CAR_COUNT) return;
     CarState& state = cars[carIndex];
+    if (state.pitStopActive || pitOccupied(state)) return;
     state.pitStopActive = true;
     state.pitStopTimer = 0.0f;
     state.pitStopTireChanged = false;
@@ -895,18 +937,18 @@ void startPitStop(int carIndex, bool snapToBox) {
 void resetPitState(int carIndex) {
     if (carIndex < 0 || carIndex >= CAR_COUNT) return;
     CarState& state = cars[carIndex];
+    state.pitRoute = PitRoute::Racing;
     state.pitStopActive = false;
     state.pitStopTireChanged = false;
     state.pitStopTimer = 0.0f;
     state.pitStopCooldown = 0.0f;
-    state.tireBoostTimer = 0.0f;
+    state.tireWear = 0.0f;
     state.tireCompound = CAR_SETUPS[carIndex].tireCompound;
     state.nextTireCompound = (state.tireCompound + 1) % (int)TIRE_COMPOUNDS.size();
 }
 
 void updateCarPitStop(CarState& state, float dt) {
     state.pitStopCooldown = std::max(0.0f, state.pitStopCooldown - dt);
-    state.tireBoostTimer = std::max(0.0f, state.tireBoostTimer - dt);
     if (!state.pitStopActive) return;
 
     state.pitStopTimer += dt;
@@ -920,6 +962,7 @@ void updateCarPitStop(CarState& state, float dt) {
 
     if (p >= 0.62f && !state.pitStopTireChanged) {
         state.tireCompound = state.nextTireCompound;
+        state.tireWear = 0.0f;
         state.nextTireCompound = (state.tireCompound + 1) % (int)TIRE_COMPOUNDS.size();
         state.pitStopTireChanged = true;
     }
@@ -937,17 +980,76 @@ void updateCarPitStop(CarState& state, float dt) {
         state.pitStopActive = false;
         state.pitStopTimer = 0.0f;
         state.pitStopCooldown = 6.0f;
-        state.tireBoostTimer = TIRE_BOOST_DURATION;
         state.pitStopsCompleted++;
         state.pose = buildCarPose(PIT_BOX_CENTER, 0.0f, 0.0f, 0.0f);
         if (!state.manual) {
-            state.distance = std::fmod(nearestSplineDistance(PIT_BOX_CENTER) + 8.0f, std::max(lapLength, 1.0f));
+            state.pitRoute = PitRoute::Leaving;
+            state.pitMergeDistance = nearestSplineDistance({82.0f, 0.0f, 40.0f});
             state.aiLane = 4.2f;
-            state.speed = state.cruiseSpeed * 0.9f;
+            state.laneVelocity = 0.0f;
+            state.laneNudge = 0.0f;
+            state.speed = 0.0f;
         }
         updateCarTransforms(state);
         std::cout << "Pit Stop complete! Fresh tires fitted: "
-                  << TIRE_COMPOUNDS[state.tireCompound].name << " (+Speed Boost active)" << std::endl;
+                  << TIRE_COMPOUNDS[state.tireCompound].name << std::endl;
+    }
+}
+
+// Keep each driver's preferred slick when replacing worn tires on a dry track.
+int aiPitCompound(int carIndex, float water) {
+    int compound = cars[carIndex].tireCompound;
+    if (water >= 0.60f) return 4;
+    if (water >= 0.10f) return 3;
+    return compound < 3 ? compound : std::min(CAR_SETUPS[carIndex].tireCompound, 2);
+}
+
+bool needsAiPitStop(int carIndex) {
+    const CarState& car = cars[carIndex];
+    if (car.tireWear >= 0.80f) return true;
+    // A small dead band prevents repeat stops as the track crosses a boundary.
+    if (car.tireCompound < 3) return trackWetness > 0.12f;
+    if (car.tireCompound == 3) return trackWetness < 0.08f || trackWetness > 0.62f;
+    return trackWetness < 0.58f;
+}
+
+void updateAiPitRoute(int carIndex, float dt) {
+    CarState& car = cars[carIndex];
+    bool entering = car.pitRoute == PitRoute::Entering;
+    glm::vec3 from = entering ? car.pitEntryPos : PIT_BOX_CENTER;
+    glm::vec3 to = entering ? PIT_BOX_CENTER : lanePoint(car.pitMergeDistance, car.aiLane);
+    glm::vec3 pos(car.pose[3]);
+    float stopX = to.x;
+    if (entering && pitOccupied(car)) stopX -= 8.0f;
+    float remaining = std::max(0.0f, stopX - pos.x);
+    float grip = tireGrip(car, trackWetness);
+    float braking = AI_BRAKE * grip;
+    float targetSpeed = entering ? std::min(16.0f, std::sqrt(2.0f * braking * remaining)) : 16.0f;
+    car.speed += glm::clamp(targetSpeed - car.speed, -braking * dt, AI_ACCEL * grip * dt);
+    if (remaining <= 0.001f) car.speed = 0.0f;
+    pos.x += std::min(remaining, car.speed * dt);
+    // Cross the track edge inside the apron end walls at x = +/-61 m.
+    float turnStart = entering ? -58.0f : 23.0f;
+    float turnEnd = entering ? -14.0f : 58.0f;
+    float t = glm::clamp((pos.x - turnStart) / (turnEnd - turnStart), 0.0f, 1.0f);
+    pos.z = glm::mix(from.z, to.z, t * t * (3.0f - 2.0f * t));
+    float heading = -std::atan((to.z - from.z) * 6.0f * t * (1.0f - t) / (turnEnd - turnStart));
+    car.steerAngle = glm::clamp(wrapAngle(heading - car.yaw) * 3.0f /
+                                std::max(car.speed * dt, 0.01f), -0.45f, 0.45f);
+    float travelled = glm::distance(pos, glm::vec3(car.pose[3]));
+    wearTires(car, trackWetness, travelled, 0.0f);
+    car.wheelSpin = std::fmod(car.wheelSpin - travelled / WHEEL_RADIUS, 6.2831853f);
+    car.yaw = heading;
+    car.pose = buildCarPose(pos, heading, 0.0f, 0.0f);
+    updateCarTransforms(car);
+
+    if (pos.x < to.x - 0.001f) return;
+    if (entering) {
+        car.nextTireCompound = aiPitCompound(carIndex, trackWetness);
+        startPitStop(carIndex, false);
+    } else {
+        car.distance = car.pitMergeDistance;
+        car.pitRoute = PitRoute::Racing;
     }
 }
 
@@ -967,24 +1069,37 @@ void updateCars(float dt) {
         CarState& state = cars[i];
         if (state.manual) continue;
         if (state.pitStopActive) {
-            updateCarPitStop(state, dt);
+            if (carsMoving) updateCarPitStop(state, dt);
             continue;
         }
         state.pitStopCooldown = std::max(0.0f, state.pitStopCooldown - dt);
-        state.tireBoostTimer = std::max(0.0f, state.tireBoostTimer - dt);
+
+        glm::vec3 racePosition(state.pose[3]);
+        if (carsMoving && state.pitRoute == PitRoute::Racing && state.pitStopCooldown <= 0.0f &&
+            racePosition.x >= -115.0f && racePosition.x <= -90.0f &&
+            std::abs(racePosition.z - 40.0f) < 10.0f && needsAiPitStop(i) && !pitOccupied(state)) {
+            state.pitRoute = PitRoute::Entering;
+            state.pitEntryPos = racePosition;
+            state.overtakeTimer = 0.0f;
+            state.defendTimer = 0.0f;
+        }
+        if (state.pitRoute != PitRoute::Racing) {
+            if (carsMoving && dt > 0.0f) updateAiPitRoute(i, dt);
+            continue;
+        }
 
         const float laneLimit = 5.2f;
-        float boostMult = state.tireBoostTimer > 0.0f ? TIRE_COMPOUNDS[state.tireCompound].speedMultiplier : 1.0f;
-        float topStraightSpeed = state.cruiseSpeed * aiPace * boostMult;
+        float grip = tireGrip(state, trackWetness);
+        float topStraightSpeed = state.cruiseSpeed * aiPace * std::sqrt(grip);
 
         // Multi-point lookahead curvature & kinematic braking envelope.
         float nearCurvature = sampleCurvatureAt(state.distance, state.aiLane, 6.0f);
         float farCurvature = sampleCurvatureAt(state.distance + 18.0f, state.aiLane, 10.0f);
-        float latGrip = (34.5f + 2.0f * i) * glm::mix(1.0f, 0.85f, trackWetness) * aiPace * boostMult;
-        float brakeDecel = AI_BRAKE * glm::mix(1.0f, 0.88f, trackWetness) * aiPace;
+        float latGrip = (34.5f + 2.0f * i) * grip * aiPace;
+        float brakeDecel = AI_BRAKE * grip * aiPace;
 
         float cornerSpeedLimit = topStraightSpeed * 1.15f;
-        const std::array<float, 5> lookaheadOffsets{{0.0f, 8.0f, 16.0f, 26.0f, 38.0f}};
+        const std::array<float, 8> lookaheadOffsets{{0.0f, 8.0f, 16.0f, 26.0f, 38.0f, 52.0f, 68.0f, 86.0f}};
         for (float lookDist : lookaheadOffsets) {
             float k = std::abs(sampleCurvatureAt(state.distance + lookDist, state.aiLane, 6.0f));
             float effK = std::max(0.0f, k - 0.0055f);
@@ -994,7 +1109,7 @@ void updateCars(float dt) {
         }
 
         // Apex racing line bias: gently hug the inside of the upcoming corner when clear.
-        float targetLane = glm::clamp(( nearCurvature > 0.004f ? -2.2f : (nearCurvature < -0.004f ? 2.2f : 0.0f) ), -laneLimit, laneLimit);
+        float targetLane = -2.2f * std::tanh(85.0f * glm::mix(nearCurvature, farCurvature, 0.4f));
 
         glm::vec3 selfPos(state.pose[3]);
         glm::vec3 forward(std::cos(state.yaw), 0.0f, -std::sin(state.yaw));
@@ -1131,7 +1246,7 @@ void updateCars(float dt) {
         if (carsMoving) {
             if (desiredSpeed > state.speed) {
                 float speedRatio = glm::clamp(state.speed / std::max(topStraightSpeed, 1.0f), 0.0f, 1.0f);
-                float accel = (AI_ACCEL * boostMult * aiPace + (slipstreamBoost > 0.4f ? 3.2f : 0.0f))
+                float accel = (AI_ACCEL * grip * aiPace + (slipstreamBoost > 0.4f ? 3.2f : 0.0f))
                             * glm::mix(1.10f, 0.58f, speedRatio);
                 state.speed = std::min(desiredSpeed, state.speed + accel * dt);
             } else {
@@ -1140,9 +1255,13 @@ void updateCars(float dt) {
             float lateralRate = (state.overtakeTimer > 0.0f || hasSideCar)
                 ? (5.6f + 0.05f * state.speed)
                 : 3.6f;
-            state.aiLane += glm::clamp(targetLane - state.aiLane, -lateralRate * dt, lateralRate * dt);
+            float laneError = targetLane - state.aiLane;
+            float targetRate = glm::clamp(2.4f * laneError, -lateralRate, lateralRate) * std::sqrt(grip);
+            state.laneVelocity += (targetRate - state.laneVelocity) * (1.0f - std::exp(-6.0f * dt));
+            state.aiLane = glm::clamp(state.aiLane + state.laneVelocity * dt, -laneLimit, laneLimit);
             state.laneNudge *= std::exp(-2.2f * dt);
             float travelled = state.speed * dt;
+            wearTires(state, trackWetness, travelled, std::abs(nearCurvature) * state.speed * state.speed / latGrip);
             state.distance = std::fmod(state.distance + travelled, lapLength);
             state.wheelSpin = std::fmod(state.wheelSpin - travelled / WHEEL_RADIUS, 2.0f * 3.14159265f);
         }
@@ -1166,6 +1285,7 @@ void updateCars(float dt) {
         state.roll += (rollTarget - state.roll) * (1.0f - std::exp(-7.0f * responseDt));
         state.pitch = 0.0f;
 
+        heading -= std::atan2(state.laneVelocity, std::max(1.0f, state.speed));
         state.yaw = heading;
         state.pose = buildCarPose(position, heading, state.roll, 0.0f);
         updateCarTransforms(state);
@@ -1312,17 +1432,16 @@ void updateManualCar(CarState& state, float dt) {
         return;
     }
     state.pitStopCooldown = std::max(0.0f, state.pitStopCooldown - dt);
-    state.tireBoostTimer = std::max(0.0f, state.tireBoostTimer - dt);
 
     glm::vec3 currentPos(state.pose[3]);
-    if (isInsidePitBox(currentPos) && std::abs(state.speed) < 7.5f && state.pitStopCooldown <= 0.0f) {
+    if (isInsidePitBox(currentPos) && std::abs(state.speed) < 7.5f && state.pitStopCooldown <= 0.0f && !pitOccupied(state)) {
         startPitStop(focusedCar, false);
         return;
     }
 
-    float boostMult = state.tireBoostTimer > 0.0f ? TIRE_COMPOUNDS[state.tireCompound].speedMultiplier : 1.0f;
-    float maxDriveSpeed = DRIVE_MAX_SPEED * boostMult;
-    float driveAccel = DRIVE_ACCEL * boostMult;
+    float grip = tireGrip(state, trackWetness);
+    float maxDriveSpeed = DRIVE_MAX_SPEED * std::sqrt(grip);
+    float driveAccel = DRIVE_ACCEL * grip;
 
     bool wDown = pressedKeys[GLFW_KEY_W];
     bool sDown = pressedKeys[GLFW_KEY_S];
@@ -1336,12 +1455,12 @@ void updateManualCar(CarState& state, float dt) {
     float lateralSpeed = glm::dot(state.velocity, oldRight);
 
     if (wDown && !sDown) {
-        forwardSpeed += (forwardSpeed < 0.0f ? DRIVE_BRAKE : driveAccel) * dt;
+        forwardSpeed += (forwardSpeed < 0.0f ? DRIVE_BRAKE * grip : driveAccel) * dt;
         state.reverseArmed = false;
         state.reverseHoldTime = 0.0f;
     } else if (sDown && !wDown) {
         if (forwardSpeed > 0.3f) {
-            forwardSpeed = std::max(0.0f, forwardSpeed - DRIVE_BRAKE * dt);
+            forwardSpeed = std::max(0.0f, forwardSpeed - DRIVE_BRAKE * grip * dt);
             state.reverseArmed = false;
             state.reverseHoldTime = 0.0f;
         } else if (!state.reverseArmed) {
@@ -1351,7 +1470,7 @@ void updateManualCar(CarState& state, float dt) {
                 state.reverseArmed = true;
             }
         } else {
-            forwardSpeed -= DRIVE_REVERSE_ACCEL * dt;
+            forwardSpeed -= DRIVE_REVERSE_ACCEL * grip * dt;
         }
     } else {
         float drag = DRIVE_DRAG * dt;
@@ -1366,11 +1485,13 @@ void updateManualCar(CarState& state, float dt) {
     }
 
     if (handbrake) {
-        float hbDrag = DRIVE_HANDBRAKE_DRAG * dt;
+        float hbDrag = DRIVE_HANDBRAKE_DRAG * grip * dt;
         forwardSpeed = std::abs(forwardSpeed) <= hbDrag ? 0.0f : forwardSpeed - std::copysign(hbDrag, forwardSpeed);
     }
 
-    forwardSpeed = std::clamp(forwardSpeed, -DRIVE_REVERSE_SPEED, maxDriveSpeed);
+    // Retain momentum when rain or wear lowers the attainable speed.
+    float speedLimit = std::max(maxDriveSpeed, prevForwardSpeed - DRIVE_DRAG * dt);
+    forwardSpeed = std::clamp(forwardSpeed, -DRIVE_REVERSE_SPEED, speedLimit);
     state.velocity = oldForward * forwardSpeed + oldRight * lateralSpeed;
 
     float speedMag = glm::length(glm::vec2(state.velocity.x, state.velocity.z));
@@ -1379,6 +1500,9 @@ void updateManualCar(CarState& state, float dt) {
 
     float wheelbase = std::max(0.1f, std::abs(coords.wheelCenters[0].x - coords.wheelCenters[2].x));
     float yawRate = (forwardSpeed / wheelbase) * std::tan(state.steerAngle);
+    // Limit body rotation at speed while letting slicks on standing water wash wide.
+    float maxYawRate = 36.0f * std::sqrt(grip) / std::max(1.0f, std::abs(forwardSpeed));
+    yawRate = glm::clamp(yawRate, -maxYawRate, maxYawRate);
     if (handbrake && forwardSpeed > 2.0f) {
         yawRate *= 1.45f;
     }
@@ -1389,10 +1513,10 @@ void updateManualCar(CarState& state, float dt) {
     forwardSpeed = glm::dot(state.velocity, forward);
     lateralSpeed = glm::dot(state.velocity, right);
 
-    float grip = handbrake
-        ? 1.8f
-        : glm::mix(9.5f, 4.8f, glm::clamp(speedMag / DRIVE_MAX_SPEED, 0.0f, 1.0f));
-    lateralSpeed *= std::exp(-grip * dt);
+    float lateralResponse = (handbrake ? 2.0f : 30.0f) * grip;
+    float lateralLimit = (handbrake ? 9.0f : 42.0f) * grip * dt;
+    float correction = lateralSpeed * (1.0f - std::exp(-lateralResponse * dt));
+    lateralSpeed -= glm::clamp(correction, -lateralLimit, lateralLimit);
     if (std::abs(lateralSpeed) > 2.0f) {
         float scrub = 0.18f * std::abs(lateralSpeed) * dt;
         forwardSpeed = std::abs(forwardSpeed) <= scrub ? 0.0f : forwardSpeed - std::copysign(scrub, forwardSpeed);
@@ -1424,6 +1548,8 @@ void updateManualCar(CarState& state, float dt) {
     }
 
     state.speed = glm::dot(state.velocity, forward);
+    wearTires(state, trackWetness, glm::length(target - position),
+              std::abs(yawRate * forwardSpeed) / 36.0f + std::abs(lateralSpeed) / 6.0f);
     float travelled = glm::dot(target - position, forward);
     state.wheelSpin = std::fmod(state.wheelSpin - travelled / WHEEL_RADIUS, 2.0f * 3.14159265f);
 
@@ -1437,8 +1563,8 @@ void enterDriveMode() {
     cameraTour = false;
 
     CarState& state = cars[focusedCar];
+    state.pitRoute = PitRoute::Racing;
     state.manual = true;
-    state.speed = state.cruiseSpeed;
     state.yaw = std::atan2(-state.pose[0][2], state.pose[0][0]);
     glm::vec3 forward(std::cos(state.yaw), 0.0f, -std::sin(state.yaw));
     state.velocity = forward * state.speed;
@@ -1456,7 +1582,8 @@ void exitDriveMode() {
     state.manual = false;
     state.pitStopActive = false;
     state.pitStopTimer = 0.0f;
-    state.speed = state.cruiseSpeed;
+    state.speed = std::max(0.0f, state.speed);
+    state.laneVelocity = 0.0f;
     state.laneNudge = 0.0f;
     state.velocity = glm::vec3(0.0f);
     state.distance = nearestSplineDistance(state.pose[3]);
@@ -1472,6 +1599,7 @@ void exitDriveMode() {
 
 void resetFocusedCar() {
     CarState& state = cars[focusedCar];
+    state.pitRoute = PitRoute::Racing;
     state.pitStopActive = false;
     state.pitStopTimer = 0.0f;
     float distance = nearestSplineDistance(state.pose[3]);
@@ -1484,6 +1612,7 @@ void resetFocusedCar() {
     state.speed = state.manual ? 0.0f : state.cruiseSpeed;
     state.laneNudge = 0.0f;
     state.aiLane = lane;
+    state.laneVelocity = 0.0f;
     state.overtakeTimer = 0.0f;
     state.overtakeTarget = -1;
     state.defendTimer = 0.0f;
@@ -1978,7 +2107,8 @@ void spawnRainParticle(const glm::vec3& position, const glm::vec3& velocity,
 
 void updateRainParticles(float dt) {
     float wetTarget = rainEnabled ? 1.0f : 0.0f;
-    trackWetness += (wetTarget - trackWetness) * (1.0f - std::exp(-0.12f * dt));
+    float waterRate = rainEnabled ? 0.028f : 0.015f;
+    trackWetness += (wetTarget - trackWetness) * (1.0f - std::exp(-waterRate * dt));
 
     for (RainParticle& particle : rainParticles) {
         if (particle.life <= 0.0f) continue;
@@ -2461,13 +2591,13 @@ void renderUI() {
     ImGui::Separator();
 
     ImGui::TextUnformatted("Driving & Pit Stop");
-    ImGui::Text("Wetness: %.2f | Car: #%d", trackWetness, focusedCar + 1);
+    ImGui::Text("Wetness: %.0f%% | Car: #%d", trackWetness * 100.0f, focusedCar + 1);
     ImGui::SliderFloat("AI Pace", &aiPace, 0.75f, 1.30f, "%.2fx");
     CarState& focus = cars[focusedCar];
     glm::vec3 focusPos(focus.renderPose[3]);
     const TireCompoundInfo& currentTire = TIRE_COMPOUNDS[focus.tireCompound];
     ImGui::AlignTextToFramePadding();
-    ImGui::Text("Tires: %s", currentTire.name);
+    ImGui::Text("Tires: %s (%.0f%% worn)", currentTire.name, 100.0f * focus.tireWear);
     ImGui::SameLine();
     ImGui::ColorButton("##tireColor", ImVec4(currentTire.color.r, currentTire.color.g, currentTire.color.b, 1.0f),
                        ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, ImVec2(18, 18));
@@ -2479,6 +2609,10 @@ void renderUI() {
     if (focus.pitStopActive) {
         pitStatus = "SERVICING IN PIT BOX (Changing Tires...)";
         statusColor = ImVec4(1.0f, 0.72f, 0.15f, 1.0f);
+    } else if (focus.pitRoute == PitRoute::Entering) {
+        pitStatus = "AI ENTERING PIT LANE";
+    } else if (focus.pitRoute == PitRoute::Leaving) {
+        pitStatus = "AI REJOINING TRACK";
     } else if (focus.pitStopCooldown > 3.2f) {
         pitStatus = "PIT STOP COMPLETE - GO! GO!";
         statusColor = ImVec4(0.25f, 1.0f, 0.45f, 1.0f);
@@ -2503,10 +2637,6 @@ void renderUI() {
     }
     ImGui::ProgressBar(pitProgress, ImVec2(260.0f, 0.0f), progBuf);
 
-    if (focus.tireBoostTimer > 0.0f) {
-        ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.45f, 1.0f), "Fresh Tire Boost (+%.0f%% Speed): %.1fs",
-                           (currentTire.speedMultiplier - 1.0f) * 100.0f, focus.tireBoostTimer);
-    }
     if (ImGui::Button("Send Car to Pit Box (G)")) {
         startPitStop(focusedCar, true);
     }
