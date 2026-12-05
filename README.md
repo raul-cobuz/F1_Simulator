@@ -2,6 +2,10 @@
 
 Simulator 3D interactiv de Formula 1 pe timp de noapte, dezvoltat în **C++17** și **OpenGL Core Profile (4.1 / 4.3)**, cu circuit generat pe spline-uri Catmull-Rom, adversari AI competitivi, sistem de Pit Stop cu mecanici animați și pipeline modern de iluminare și post-procesare în timp real.
 
+## Startul cursei
+
+Alege pilotul (grila completă F1 2026: 20 de piloți / 10 echipe), distanța cursei (5, 10, 20 sau 53 de tururi — cursă completă Monza), anvelopele de start, camera și modul de ambreiaj, apoi **START GRAND PRIX**. Pe grilă, dozează `W` pentru a menține turația în zona optimă (9.400–11.000 RPM) pe bara LED; turația prea mică îneacă pornirea, iar turația prea mare provoacă patinaj. Cele cinci lumini roșii se aprind succesiv cu semnal sonor și se sting simultan după o pauză aleatorie. Poți lăsa ambreiajul pe automat sau poți ține `Ctrl stânga` pe grilă și să-l eliberezi după stingerea luminilor (eliberarea prematură aduce penalizare de +5s pentru *Jump Start*). `V` schimbă camera inclusiv pe grilă, iar `F2` revine la meniul de start. **Free Practice** păstrează explorarea liberă și toate modurile de cameră.
+
 ## Funcționalități principale
 
 - **Scenă F1 completă (`models/f1_circuit/`)**:

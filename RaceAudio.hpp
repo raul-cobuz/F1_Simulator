@@ -7,9 +7,12 @@ struct Mix {
 };
 struct Frame {
     float speed = 0, throttle = 0, slip = 0, water = 0, pass = 0, gun = 0;
+    float freeRevs = 0;
     float proximity = 1, doppler = 1;
     int driver = -1;
     unsigned radioTone = 0;
+    unsigned startTone = 0;
+    float startToneHz = 523.f;
     Mix mix;
 };
 bool start();

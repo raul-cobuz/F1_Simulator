@@ -969,10 +969,16 @@ def build_tower():
 
 
 def build_monza_signs():
+    team_boxes = [
+        "BOX 1  FERRARI", "BOX 2  MCLAREN", "BOX 3  RED BULL", "BOX 4  MERCEDES",
+        "BOX 5  ASTON MARTIN", "BOX 6  WILLIAMS", "BOX 7  ALPINE", "BOX 8  RACING BULLS",
+        "BOX 9  HAAS", "BOX 10  AUDI",
+    ]
     labels = ["AUTODROMO NAZIONALE MONZA", "RETTIFILO", "ROGGIA", "LESMO 1",
               "LESMO 2", "ASCARI", "CURVA ALBORETO", "150", "100", "50",
-              "BOX 1", "BOX 2", "BOX 3", "BOX 4"]
-    atlas = Image.new("RGB",(1024,1024),(25,33,38))
+              *team_boxes]
+    rows = 32
+    atlas = Image.new("RGB",(1024,64*rows),(25,33,38))
     draw = ImageDraw.Draw(atlas)
     for i,label in enumerate(labels):
         y = 64*i
@@ -991,12 +997,12 @@ def build_monza_signs():
             verts.append((x+rx*side*width/2,h+height*top,z+rz*side*width/2))
         # Crop each tile to its lettering so small brake boards stay legible.
         span = min(0.5,max(.057,len(labels[row])*.019))
-        uvs.extend([(.5-span,1-(row+1)/16),(.5+span,1-(row+1)/16),
-                    (.5+span,1-row/16),(.5-span,1-row/16)])
+        uvs.extend([(.5-span,1-(row+1)/rows),(.5+span,1-(row+1)/rows),
+                    (.5+span,1-row/rows),(.5-span,1-row/rows)])
         faces.append([base,base+1,base+2,base+3])
     board(-1.22,43,8.75,0,1,29,1.35,0)
     for i,(x,_,z) in enumerate(SCENE_COORDS["pit_stations_gl"]):
-        board(x,59.15,3.8,1,0,8,1.75,10+i)
+        board(x,59.15,3.8,1,0,10.0,1.65,10+i)
         # North-facing facade is viewed looking towards +Z.
         faces[-1].reverse()
         uvs[-4:] = [uvs[-3],uvs[-4],uvs[-1],uvs[-2]]
@@ -1019,8 +1025,8 @@ def build_pit_box():
     UV_CARBON = (0.06, 0.44, 0.05, 0.18)
     UV_LED = (0.91, 0.97, 0.91, 0.97)
 
-    # 2. Pit Box Perimeter Frame (X in [11.0, 25.0], Z in [50.8, 56.2])
-    box_w, box_d = 14.0, 5.4
+    # 2. Pit Box Perimeter Frame sized to fit cleanly inside each 14m team garage bay
+    box_w, box_d = 12.4, 5.4
     add_box(verts, faces, (bx, 0.035, bz - box_d * 0.5), (box_w, 0.015, 0.28), uvs=uvs, uv_rect=UV_RED)
     add_box(verts, faces, (bx, 0.035, bz + box_d * 0.5), (box_w, 0.015, 0.28), uvs=uvs, uv_rect=UV_RED)
     add_box(verts, faces, (bx - box_w * 0.5, 0.035, bz), (0.28, 0.015, box_d), uvs=uvs, uv_rect=UV_YELLOW)

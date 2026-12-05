@@ -39,6 +39,7 @@ struct Synth {
     float limiterGain = 1;
     float gain = 0, motor = 0, road = 0, fx = 0, distanceGain = 1, pitch = 1;
     float rolling = 0, skid = 0, spray = 0, rush = 0, gun = 0, beep = 0, beepPhase = 0;
+    float startBeep = 0, startBeepPhase = 0, startBeepHz = 523.f;
     unsigned random = 1;
     int gear = 0;
     // Road speeds in m/s at the engine redline for the eight ratios.
@@ -51,14 +52,15 @@ struct Synth {
         while (gear < 7 && next.speed > redline[gear] * 0.98f) ++gear;
         while (gear > 0 && next.speed < redline[gear-1] * 0.88f) --gear;
         if (!switched && gear == previousGear + 1 && next.throttle > 0.25f) pop = 1;
-        if (!switched && frame.throttle - next.throttle > 0.35f && next.speed > 8) crackle = 1;
+        if (!switched && frame.throttle - next.throttle > 0.35f && (next.speed > 8 || next.freeRevs > 0.45f)) crackle = 1;
         if (next.radioTone != frame.radioTone) beep = 1;
+        if (next.startTone != frame.startTone) { startBeep = 1; startBeepHz = next.startToneHz; }
         frame = next;
     }
 
     float sample(bool fade) {
         const auto& f = frame;
-        const float targetRpm = std::clamp(3800 + (12000-3800) * f.speed / redline[gear],3800.f,12000.f);
+        const float targetRpm = std::clamp(3800 + (12000-3800) * std::max(f.freeRevs, f.speed / redline[gear]),3800.f,12000.f);
         smooth(rpm,targetRpm,0.0014f);
         smooth(load,f.throttle,0.002f);
         smooth(pitch,f.doppler,0.001f);
@@ -93,6 +95,8 @@ struct Synth {
         float effects = rush*(mid+low)*0.7f*distanceGain + gun*wrench*(0.5f*noise + 0.2f*wrench);
         effects += 0.13f*beep*std::sin(tau*advance(beepPhase,1080));
         beep *= 0.99945f;
+        effects += 0.22f*startBeep*std::sin(tau*advance(startBeepPhase,startBeepHz));
+        startBeep *= 0.99985f;
         smooth(motor,f.mix.engine,0.001f);
         smooth(road,f.mix.environment,0.001f);
         smooth(fx,f.mix.effects,0.001f);

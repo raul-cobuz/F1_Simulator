@@ -35,6 +35,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <sstream>
 #include <string>
@@ -157,8 +158,13 @@ GLint skyCloudTimeLoc;
 GLint skyStarRotationLoc;
 GLint skyPollutionLoc;
 
-const int CAR_COUNT = 4;
-std::array<glm::vec3, CAR_COUNT> pitStations{{{-42,0,55.5f},{-14,0,55.5f},{14,0,55.5f},{42,0,55.5f}}};
+const int TEAM_COUNT = 10;
+const int CARS_PER_TEAM = 2;
+const int CAR_COUNT = TEAM_COUNT * CARS_PER_TEAM;
+std::array<glm::vec3, TEAM_COUNT> pitStations{{
+    {-63, 0, 55.5f}, {-49, 0, 55.5f}, {-35, 0, 55.5f}, {-21, 0, 55.5f}, { -7, 0, 55.5f},
+    {  7, 0, 55.5f}, { 21, 0, 55.5f}, { 35, 0, 55.5f}, { 49, 0, 55.5f}, { 63, 0, 55.5f}
+}};
 const float PIT_STOP_DURATION = 2.8f;
 constexpr float PIT_SPEED_LIMIT = 80.0f / 3.6f;
 constexpr float DRS_WET_LIMIT = 0.10f;
@@ -274,7 +280,7 @@ struct CarTiming {
     double raceProgress() const { return completedLaps + splineT; }
 };
 
-enum class RacePenalty { None, YellowPass, PitSpeeding };
+enum class RacePenalty { None, YellowPass, PitSpeeding, JumpStart };
 
 struct RaceRules {
     bool drsQualified = false;
@@ -299,12 +305,15 @@ struct CarState {
     glm::mat4 drsTransform{1.0f};
     std::array<glm::mat4, 4> wheelTransforms{};
     glm::vec3 accentColor{1.0f};
+    glm::vec3 helmetAccentColor{1.0f};
     glm::vec3 velocity{0.0f};
     float accentMix = 0.0f;
+    float helmetAccentMix = 0.0f;
     float laneOffset = 0.0f;
     float laneNudge = 0.0f;
     float speed = CAR_SPEED;
     float cruiseSpeed = CAR_SPEED;
+    float cornerGrip = 37.5f;
     float audioSlip = 0, audioThrottle = 0;
     float distance = 0.0f;
     float yaw = 0.0f;
@@ -327,6 +336,7 @@ struct CarState {
     float reverseHoldTime = 0.0f;
     bool reverseArmed = false;
     bool manual = false;
+    int teamIndex = 0;
     int liveryIndex = 0;
     int tireCompound = 0;
     int nextTireCompound = 0;
@@ -368,28 +378,68 @@ void recoverEnergy(CarState& car, float speedLost) {
     car.rules.battery = std::min(1.0f, car.rules.battery + ERS_REGEN_PER_SPEED_LOST * std::max(0.0f, speedLost));
 }
 
+struct TeamInfo {
+    const char* name;
+    const char* shortCode;
+    glm::vec3 crewColor;
+    glm::vec3 uiColor;
+};
+
+const std::array<TeamInfo, TEAM_COUNT> TEAMS{{
+    {"Ferrari",      "FER", {0.92f, 0.10f, 0.12f}, {1.00f, 0.36f, 0.36f}},
+    {"McLaren",      "MCL", {1.00f, 0.48f, 0.05f}, {1.00f, 0.60f, 0.24f}},
+    {"Red Bull",     "RBR", {0.18f, 0.36f, 0.96f}, {0.42f, 0.62f, 1.00f}},
+    {"Mercedes",     "MER", {0.08f, 0.82f, 0.75f}, {0.25f, 0.92f, 0.85f}},
+    {"Aston Martin", "AMR", {0.08f, 0.68f, 0.46f}, {0.26f, 0.86f, 0.62f}},
+    {"Williams",     "WIL", {0.16f, 0.62f, 1.00f}, {0.36f, 0.76f, 1.00f}},
+    {"Alpine",       "ALP", {0.94f, 0.36f, 0.66f}, {1.00f, 0.52f, 0.78f}},
+    {"Racing Bulls", "RBU", {0.42f, 0.54f, 1.00f}, {0.58f, 0.68f, 1.00f}},
+    {"Haas",         "HAA", {0.88f, 0.88f, 0.90f}, {0.92f, 0.92f, 0.94f}},
+    {"Audi",         "AUD", {0.92f, 0.24f, 0.18f}, {0.98f, 0.42f, 0.34f}}
+}};
+
 struct CarSetup {
+    int teamIndex;
+    int driverNumber;
+    const char* driverName;
+    const char* shortName;
+    const char* driverCode;
+    const char* modelName;
     float speed;
+    float cornerGrip;
     float laneOffset;
     float gridOffset;
-    glm::vec3 accentColor;
-    float accentMix;
-    int liveryIndex;
     int tireCompound;
 };
 
+// 2026 F1 20-car staggered grid (10 teams, excluding Cadillac) paired 2 drivers per team.
 const std::array<CarSetup, CAR_COUNT> CAR_SETUPS{{
-    {49.8f, -1.4f,   0.0f, {1.0f, 1.0f, 1.0f}, 0.0f, 0, 0},
-    {48.2f,  1.4f, -14.0f, {1.0f, 1.0f, 1.0f}, 0.0f, 1, 1},
-    {51.8f, -3.8f, -28.0f, {1.0f, 1.0f, 1.0f}, 0.0f, 2, 2},
-    {50.5f,  3.8f, -42.0f, {0.08f, 0.78f, 0.48f}, 0.55f, 1, 3}
+    {0, 16, "Charles Leclerc",  "C. Leclerc",   "LEC", "car_body",    51.8f, 39.2f, -2.8f,  -11.0f, 0},
+    {0, 44, "Lewis Hamilton",   "L. Hamilton",  "HAM", "car_body_2",  51.6f, 39.0f,  2.8f,  -19.0f, 1},
+    {1,  1, "Lando Norris",     "L. Norris",    "NOR", "car_body_3",  51.9f, 39.4f, -2.8f,  -27.0f, 0},
+    {1, 81, "Oscar Piastri",    "O. Piastri",   "PIA", "car_body_4",  51.6f, 39.1f,  2.8f,  -35.0f, 1},
+    {2,  3, "Max Verstappen",   "M. Verstappen","VER", "car_body_5",  51.9f, 39.4f, -2.8f,  -43.0f, 1},
+    {2,  6, "Isack Hadjar",     "I. Hadjar",    "HAD", "car_body_6",  51.0f, 38.5f,  2.8f,  -51.0f, 0},
+    {3, 63, "George Russell",   "G. Russell",   "RUS", "car_body_7",  51.4f, 38.9f, -2.8f,  -59.0f, 1},
+    {3, 12, "Kimi Antonelli",   "K. Antonelli", "ANT", "car_body_8",  51.0f, 38.5f,  2.8f,  -67.0f, 2},
+    {4, 14, "Fernando Alonso",  "F. Alonso",    "ALO", "car_body_9",  50.6f, 38.1f, -2.8f,  -75.0f, 1},
+    {4, 18, "Lance Stroll",     "L. Stroll",    "STR", "car_body_10", 50.0f, 37.5f,  2.8f,  -83.0f, 2},
+    {5, 55, "Carlos Sainz",     "C. Sainz",     "SAI", "car_body_11", 50.5f, 38.0f, -2.8f,  -91.0f, 0},
+    {5, 23, "Alex Albon",       "A. Albon",     "ALB", "car_body_12", 50.2f, 37.7f,  2.8f,  -99.0f, 1},
+    {6, 10, "Pierre Gasly",     "P. Gasly",     "GAS", "car_body_13", 50.1f, 37.6f, -2.8f, -107.0f, 1},
+    {6, 43, "Franco Colapinto", "F. Colapinto", "COL", "car_body_14", 49.6f, 37.1f,  2.8f, -115.0f, 2},
+    {7, 30, "Liam Lawson",      "L. Lawson",    "LAW", "car_body_15", 49.8f, 37.3f, -2.8f, -123.0f, 0},
+    {7, 41, "Arvid Lindblad",   "A. Lindblad",  "LIN", "car_body_16", 49.4f, 36.9f,  2.8f, -131.0f, 1},
+    {8, 87, "Oliver Bearman",   "O. Bearman",   "BEA", "car_body_17", 49.5f, 37.0f, -2.8f, -139.0f, 1},
+    {8, 31, "Esteban Ocon",     "E. Ocon",      "OCO", "car_body_18", 49.2f, 36.7f,  2.8f, -147.0f, 2},
+    {9, 27, "Nico Hulkenberg",  "N. Hulkenberg","HUL", "car_body_19", 49.3f, 36.8f, -2.8f, -155.0f, 1},
+    {9,  5, "Gabriel Bortoleto","G. Bortoleto", "BOR", "car_body_20", 48.9f, 36.4f,  2.8f, -163.0f, 2}
 }};
 
-const std::array<glm::vec3, CAR_COUNT> crewColors{{{.9f,.09f,.07f},{.16f,.35f,1},{1,.48f,.05f},{.08f,.78f,.48f}}};
 SceneCoords coords;
 std::vector<std::unique_ptr<SceneAsset>> sceneAssets;
-std::array<std::unique_ptr<SceneAsset>, 3> carBodies, carHelmets;
-std::array<std::unique_ptr<SceneAsset>, 3> carDrsFlaps;
+std::array<std::unique_ptr<SceneAsset>, CAR_COUNT> carBodies, carHelmets;
+std::array<std::unique_ptr<SceneAsset>, CAR_COUNT> carDrsFlaps;
 std::array<std::unique_ptr<SceneAsset>, 4> carWheels;
 std::unique_ptr<SceneAsset> crowdAsset;
 std::vector<glm::mat4> cornerCrowds;
@@ -401,6 +451,32 @@ std::unique_ptr<SceneAsset> pineTreeAsset;
 std::unique_ptr<SceneAsset> pitBoxAsset;
 std::unique_ptr<SceneAsset> pitMechanicAsset;
 std::array<CarState, CAR_COUNT> cars;
+enum class SessionPhase { Menu, Grid, Racing, Finished, Practice };
+SessionPhase phase = SessionPhase::Menu;
+int selectedDriver = 0, raceLaps = 5;
+int selectedStartTyre = 0;       // 0 = Soft, 1 = Medium, 2 = Hard
+int selectedStartCamera = 0;     // 0 = Chase, 1 = Cockpit, 2 = T-Cam
+bool manualClutchMode = false;   // false = Auto Clutch (Ctrl optional), true = Manual Left Ctrl
+bool dynamicWeatherStart = true; // true = Dynamic Monza weather, false = Clear Dry
+constexpr float LAUNCH_OPT_MIN = 0.68f;   // ~9,375 RPM
+constexpr float LAUNCH_OPT_MAX = 0.88f;   // ~11,015 RPM
+constexpr float LAUNCH_OPT_SWEET = 0.78f; // ~10,200 RPM
+float startClock = 0, lightsOutAt = 0, gridRevs = 0, launchRevs = 0;
+int litStartLights = 0;
+unsigned startBeepSeq = 0;
+float startBeepHz = 523.0f;
+bool clutchHeld = false;
+bool clutchArmed = false;
+bool jumpStartPenalty = false;
+bool launchEvaluated = false;
+float launchQuality = 1.0f;
+float launchWheelspin = 0.0f;
+std::string launchVerdict;
+double launchTime = 0, reactionTime = NO_TIME, winnerTime = NO_TIME;
+std::array<float, CAR_COUNT> aiReactionDelay{};
+std::array<double, CAR_COUNT> crossTimes, finishTimes;
+bool finalLapRadioSent = false;
+float menuOrbitAngle = 0.55f;
 int focusedCar = 0;
 bool carsMoving = true;
 float aiPace = 1.00f;
@@ -554,7 +630,7 @@ std::vector<float> rainSpeeds;
 std::vector<float> rainVertices;
 
 // Rain interaction: splashes, tire spray and track wetness.
-const int MAX_RAIN_PARTICLES = 1200;
+const int MAX_RAIN_PARTICLES = 3000;
 struct RainParticle {
     glm::vec3 position{0.0f};
     glm::vec3 velocity{0.0f};
@@ -634,6 +710,7 @@ void toggleBoxRequest() {
 
 void enterDriveMode();
 void exitDriveMode();
+void enterMenu();
 void resetFocusedCar();
 void startPitStop(int carIndex, bool snapToBox);
 void resetPitState(int carIndex);
@@ -722,6 +799,13 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
         return;
     }
 
+    if (phase == SessionPhase::Menu || phase == SessionPhase::Finished) return;
+    if (key == GLFW_KEY_F2) {
+        enterMenu();
+        return;
+    }
+    if (phase == SessionPhase::Grid && key != GLFW_KEY_N && key != GLFW_KEY_V) return;
+    if (phase == SessionPhase::Racing && (key == GLFW_KEY_C || key == GLFW_KEY_P)) return;
     if (key == GLFW_KEY_H) {
         showUI = !showUI;
         cursorDisabled = !showUI;
@@ -788,7 +872,9 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
                 std::cout << "Drive mode: off" << std::endl;
             } else {
                 enterDriveMode();
-                std::cout << "Drive mode: on (car " << focusedCar + 1 << ")" << std::endl;
+                const auto& drv = CAR_SETUPS[focusedCar];
+                std::cout << "Drive mode: on (#" << drv.driverNumber << " " << drv.driverName
+                          << " - " << TEAMS[drv.teamIndex].name << ")" << std::endl;
             }
             break;
         case GLFW_KEY_V:
@@ -805,7 +891,9 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
                 focusedCar = (focusedCar + 1) % CAR_COUNT;
                 radioChannel.changeDriver();
                 if (followView == FollowView::Chase) snapChaseCamera();
-                std::cout << "Spotlight car: " << focusedCar + 1 << "/" << CAR_COUNT << std::endl;
+                const auto& drv = CAR_SETUPS[focusedCar];
+                std::cout << "Spotlight car: #" << drv.driverNumber << " " << drv.driverName
+                          << " (" << TEAMS[drv.teamIndex].name << ", " << focusedCar + 1 << "/" << CAR_COUNT << ")" << std::endl;
             }
             break;
         case GLFW_KEY_R:
@@ -817,8 +905,8 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
             CarState& focus = cars[focusedCar];
             glm::vec3 pos(focus.pose[3]);
             if (!focus.pitStopActive) {
-                if (key == GLFW_KEY_G || isInsidePitLane(pos) || glm::distance(glm::vec2(pos.x, pos.z), glm::vec2(pitStations[focusedCar].x, pitStations[focusedCar].z)) < 26.0f) {
-                    startPitStop(focusedCar, !isInsidePitBox(pos, focusedCar));
+                if (key == GLFW_KEY_G || isInsidePitLane(pos) || glm::distance(glm::vec2(pos.x, pos.z), glm::vec2(pitStations[focus.pitStation].x, pitStations[focus.pitStation].z)) < 26.0f) {
+                    startPitStop(focusedCar, !isInsidePitBox(pos, focus.pitStation));
                 } else {
                     std::cout << "Drive into the Pit Box in front of the Pit Building (or press G to send car to Pit Box)" << std::endl;
                 }
@@ -905,8 +993,8 @@ void loadSceneCoords() {
             return glm::vec3(arr.at(0).get<float>(), arr.at(1).get<float>(), arr.at(2).get<float>());
         };
 
-        if (j.contains("pit_stations_gl") && j["pit_stations_gl"].size() == CAR_COUNT)
-            for (int i = 0; i < CAR_COUNT; ++i) pitStations[i] = get_vec3(j["pit_stations_gl"][i]);
+        if (j.contains("pit_stations_gl") && j["pit_stations_gl"].size() == TEAM_COUNT)
+            for (int i = 0; i < TEAM_COUNT; ++i) pitStations[i] = get_vec3(j["pit_stations_gl"][i]);
         if (j.contains("car_start_gl")) coords.carStart = get_vec3(j["car_start_gl"]);
         if (j.contains("track")) trackHalfWidth = j["track"].value("width", 14.0f) * 0.5f;
         if (j.contains("car_forward_gl")) coords.carForward = get_vec3(j["car_forward_gl"]);
@@ -1152,6 +1240,7 @@ void interpolateCarRenderState(CarState& state, float alpha) {
 }
 
 float nearestSplineDistance(const glm::vec3& position, float* lateralDistance = nullptr);
+float nearestSplineDistanceNear(const glm::vec3& position, float hintDistance, float* lateralDistance = nullptr);
 
 void startTimedLap(CarTiming& timing, double time) {
     timing.lapStartedAt = time;
@@ -1176,25 +1265,42 @@ void rebaseCarTiming(CarState& car, float distance) {
 }
 
 bool isInsidePitBox(const glm::vec3& pos, int station) {
-    return std::abs(pos.x - pitStations[station].x) <= 7 && std::abs(pos.z - pitStations[station].z) <= 2.8f;
+    if (station < 0 || station >= TEAM_COUNT) return false;
+    return std::abs(pos.x - pitStations[station].x) <= 6.2f && std::abs(pos.z - pitStations[station].z) <= 2.8f;
 }
 
 bool isInsidePitLane(const glm::vec3& pos) {
     return pos.x >= -116.0f && pos.x <= 116.0f && pos.z >= 47.0f && pos.z <= 59.5f;
 }
 
-TrackSurface trackSurfaceAt(const glm::vec3& position) {
+int servicingCarAtStation(int station) {
+    for (int i = 0; i < CAR_COUNT; ++i) {
+        if (cars[i].pitStation == station && cars[i].pitStopActive) return i;
+    }
+    return -1;
+}
+
+TrackSurface trackSurfaceAt(const glm::vec3& position, float hintDistance = -1.0f) {
     if (lapLength <= 0.0f || isInsidePitLane(position)) return TrackSurface::Asphalt;
     float lateralDistance;
-    nearestSplineDistance(position, &lateralDistance);
+    if (hintDistance >= 0.0f) {
+        nearestSplineDistanceNear(position, hintDistance, &lateralDistance);
+    } else {
+        nearestSplineDistance(position, &lateralDistance);
+    }
     if (lateralDistance <= trackHalfWidth) return TrackSurface::Asphalt;
     return lateralDistance <= trackHalfWidth + KERB_WIDTH ? TrackSurface::Kerb : TrackSurface::OffTrack;
 }
 
 void sampleTireContacts(CarState& car) {
+    float hint = lapLength > 0.0f
+        ? wrapSplineDistance((!car.manual && car.pitRoute == PitRoute::Racing)
+                             ? car.distance
+                             : static_cast<float>(car.timing.splineT * lapLength))
+        : -1.0f;
     for (size_t wheel = 0; wheel < car.tires.size(); ++wheel) {
         glm::vec3 position = car.pose * glm::vec4(coords.wheelCenters[wheel] * car.scale, 1.0f);
-        car.tires[wheel].contact = trackSurfaceAt(position);
+        car.tires[wheel].contact = trackSurfaceAt(position, hint);
     }
 }
 
@@ -1347,7 +1453,8 @@ double forwardLapGap(double from, double to) {
 }
 
 std::array<int, CAR_COUNT> raceOrder() {
-    std::array<int, CAR_COUNT> order{{0, 1, 2, 3}};
+    std::array<int, CAR_COUNT> order;
+    std::iota(order.begin(), order.end(), 0);
     std::sort(order.begin(), order.end(), [](int a, int b) {
         double progressA = cars[a].timing.raceProgress();
         double progressB = cars[b].timing.raceProgress();
@@ -1384,6 +1491,25 @@ void startPitStop(int carIndex, bool snapToBox) {
     if (carIndex < 0 || carIndex >= CAR_COUNT) return;
     CarState& state = cars[carIndex];
     if (state.pitStopActive) return;
+    int occupant = servicingCarAtStation(state.pitStation);
+    if (occupant >= 0 && occupant != carIndex) {
+        if (!snapToBox) return;
+        // Clear teammate from the shared team box before snapping the focused car onto the marks.
+        CarState& other = cars[occupant];
+        other.pitStopActive = false;
+        other.pitStopTimer = 0.0f;
+        other.pitStopCooldown = 6.0f;
+        if (!other.manual) {
+            other.pitRoute = PitRoute::Leaving;
+            other.pitMergeDistance = nearestSplineDistance({126.0f, 0.0f, 40.0f});
+            other.aiLane = 4.2f;
+            other.laneVelocity = 0.0f;
+            other.laneNudge = 0.0f;
+            other.speed = 12.0f;
+            other.pose = buildCarPose(pitStations[other.pitStation] + glm::vec3(8.5f, 0.0f, -2.5f), 0.0f, 0.0f, 0.0f);
+            syncCarRenderState(other);
+        }
+    }
     state.pitStopActive = true;
     state.boxRequested = false;
     if (carIndex == focusedCar) {
@@ -1414,7 +1540,8 @@ void startPitStop(int carIndex, bool snapToBox) {
         state.pitStartPos = glm::vec3(state.pose[3].x, 0.0f, state.pose[3].z);
         state.pitStartYaw = state.yaw;
     }
-    std::cout << "Pit Stop started for car " << (carIndex + 1)
+    std::cout << "Pit Stop started for #" << CAR_SETUPS[carIndex].driverNumber << " "
+              << CAR_SETUPS[carIndex].driverName << " (" << TEAMS[state.teamIndex].name << ")"
               << " -> changing to " << TIRE_COMPOUNDS[state.nextTireCompound].name << std::endl;
 }
 
@@ -1517,31 +1644,57 @@ bool needsAiPitStop(int carIndex) {
 
 void updateAiPitRoute(int carIndex, float dt) {
     CarState& car = cars[carIndex];
+    const glm::vec3& stationPos = pitStations[car.pitStation];
     bool entering = car.pitRoute == PitRoute::Entering;
-    glm::vec3 from = entering ? car.pitEntryPos : pitStations[carIndex];
-    glm::vec3 to = entering ? pitStations[carIndex] : lanePoint(car.pitMergeDistance, car.aiLane);
+    glm::vec3 from = entering ? car.pitEntryPos : stationPos;
+    glm::vec3 to = entering ? stationPos : lanePoint(car.pitMergeDistance, car.aiLane);
     glm::vec3 pos(car.pose[3]);
+    float stationX = stationPos.x;
     float stopX = to.x;
+
+    // Double-stack behind the team pit box if our teammate is currently occupying it,
+    // and queue behind any slower car directly ahead in the pit lane.
+    bool boxBusy = false;
+    for (int j = 0; j < CAR_COUNT; ++j) {
+        if (j == carIndex) continue;
+        const CarState& other = cars[j];
+        glm::vec3 otherPos(other.pose[3]);
+        if (entering && other.pitStation == car.pitStation) {
+            bool teammateBlockingBox = other.pitStopActive
+                || (other.manual && isInsidePitBox(otherPos, car.pitStation))
+                || (other.pitRoute == PitRoute::Entering && otherPos.x > pos.x);
+            if (teammateBlockingBox) {
+                boxBusy = true;
+                stopX = std::min(stopX, stationX - 8.0f);
+            }
+        }
+        bool otherInPits = other.pitStopActive || other.pitRoute != PitRoute::Racing || isInsidePitLane(otherPos);
+        if (otherInPits && otherPos.x > pos.x && std::abs(otherPos.z - pos.z) < 2.2f) {
+            stopX = std::min(stopX, otherPos.x - 7.5f);
+        }
+    }
+
     float remaining = std::max(0.0f, stopX - pos.x);
     float grip = tireGrip(car, trackWetness);
     float braking = AI_BRAKE * grip;
-    float targetSpeed = entering ? std::min(16.0f, std::sqrt(2.0f * braking * remaining)) : 16.0f;
+    float targetSpeed = (entering || stopX < to.x - 0.1f)
+        ? std::min(16.0f, std::sqrt(2.0f * braking * remaining))
+        : 16.0f;
     float oldSpeed = car.speed;
     car.speed += glm::clamp(targetSpeed - car.speed, -braking * dt, AI_ACCEL * grip * dt);
     if (remaining <= 0.001f) car.speed = 0.0f;
     recoverEnergy(car, oldSpeed - car.speed);
     pos.x += std::min(remaining, car.speed * dt);
     // Use the common transit lane until the final turn into this garage.
-    float stationX = pitStations[carIndex].x;
     float startX, endX, startZ, endZ;
     if (entering && pos.x < stationX - 18) {
         startX = car.pitEntryPos.x; endX = -83; startZ = from.z; endZ = 49.5f;
     } else if (entering) {
         startX = stationX - 18; endX = stationX; startZ = 49.5f; endZ = to.z;
-    } else if (pos.x < 80) {
+    } else if (pos.x < 84) {
         startX = stationX; endX = stationX + 18; startZ = from.z; endZ = 49.5f;
     } else {
-        startX = 80; endX = to.x; startZ = 49.5f; endZ = to.z;
+        startX = 84; endX = to.x; startZ = 49.5f; endZ = to.z;
     }
     float t = glm::clamp((pos.x-startX)/(endX-startX), 0.f, 1.f);
     pos.z = glm::mix(startZ,endZ,t*t*(3-2*t));
@@ -1559,7 +1712,7 @@ void updateAiPitRoute(int carIndex, float dt) {
 
     if (pos.x < to.x - 0.001f) return;
     if (entering) {
-        startPitStop(carIndex, false);
+        if (!boxBusy && servicingCarAtStation(car.pitStation) < 0) startPitStop(carIndex, false);
     } else {
         car.distance = car.pitMergeDistance;
         car.pitRoute = PitRoute::Racing;
@@ -1576,6 +1729,9 @@ void updateCars(float dt) {
         if (state.manual) continue;
         if (state.pitStopActive) {
             if (carsMoving) updateCarPitStop(state, dt);
+            continue;
+        }
+        if (phase == SessionPhase::Racing && dt > 0.0f && raceTime < aiReactionDelay[i]) {
             continue;
         }
         sampleTireContacts(state);
@@ -1606,7 +1762,7 @@ void updateCars(float dt) {
         // Multi-point lookahead curvature & kinematic braking envelope.
         float nearCurvature = pathCurvature(state.distance, 6.0f);
         float farCurvature = pathCurvature(state.distance + 18.0f, 10.0f);
-        float latGrip = (34.5f + 2.0f * i) * grip * aiPace;
+        float latGrip = state.cornerGrip * grip * aiPace;
         float brakeDecel = AI_BRAKE * grip * aiPace;
 
         float cornerSpeedLimit = topStraightSpeed * 1.15f;
@@ -1761,8 +1917,13 @@ void updateCars(float dt) {
             bool corridorClear = std::abs(targetLane - otherLane) >= 2.1f && std::abs(aheadLat) >= 1.65f;
             bool tightCornerFollow = std::abs(nearCurvature) > 0.024f && aheadGap < 9.5f && std::abs(aheadLat) < 2.0f;
             bool bumperBlocked = aheadGap < 7.2f && std::abs(aheadLat) < 1.65f;
+            if (!corridorClear && aheadGap < 18.0f && std::abs(aheadLat) < 1.85f) {
+                float safeDist = std::max(0.0f, aheadGap - 6.8f);
+                float followLimit = std::sqrt(std::max(0.0f, aheadSpeed * aheadSpeed + 2.0f * brakeDecel * 0.75f * safeDist));
+                desiredSpeed = std::min(desiredSpeed, std::max(followLimit, 3.0f));
+            }
             if ((!corridorClear && bumperBlocked) || tightCornerFollow) {
-                desiredSpeed = std::min(desiredSpeed, std::max(aheadSpeed - 1.0f, 6.0f));
+                desiredSpeed = std::min(desiredSpeed, std::max(aheadSpeed - 1.0f, 3.0f));
             }
         }
 
@@ -1867,6 +2028,44 @@ float nearestSplineDistance(const glm::vec3& position, float* lateralDistance) {
     return lapLength > 0.0f ? wrapSplineDistance(bestDistance) : 0.0f;
 }
 
+float nearestSplineDistanceNear(const glm::vec3& position, float hintDistance, float* lateralDistance) {
+    if (splinePoints.empty() || lapLength <= 0.0f) {
+        if (lateralDistance) *lateralDistance = 0.0f;
+        return 0.0f;
+    }
+    float d = wrapSplineDistance(hintDistance);
+    auto it = std::upper_bound(splineArc.begin(), splineArc.end(), d);
+    int center = static_cast<int>(std::max<long>(1, it - splineArc.begin()) - 1);
+    int count = static_cast<int>(splinePoints.size());
+    int window = 20;
+
+    float bestDistance = 0.0f;
+    float bestSquared = std::numeric_limits<float>::max();
+    glm::vec2 point(position.x, position.z);
+    for (int offset = -window; offset <= window; ++offset) {
+        int i = (center + offset) % count;
+        if (i < 0) i += count;
+        const auto& start = splinePoints[i];
+        const auto& end = splinePoints[(i + 1) % count];
+        glm::vec2 diff = point - glm::vec2(start.x, start.z);
+        glm::vec2 segment(end.x - start.x, end.z - start.z);
+        float lengthSquared = glm::dot(segment, segment);
+        if (lengthSquared <= 0.0f) continue;
+        float fraction = glm::clamp(glm::dot(diff, segment) / lengthSquared, 0.0f, 1.0f);
+        glm::vec2 error = diff - fraction * segment;
+        float squared = glm::dot(error, error);
+        if (squared < bestSquared) {
+            bestSquared = squared;
+            bestDistance = glm::mix(splineArc[i], splineArc[i + 1], fraction);
+        }
+    }
+    if (bestSquared > 25.0f * 25.0f) {
+        return nearestSplineDistance(position, lateralDistance);
+    }
+    if (lateralDistance) *lateralDistance = std::sqrt(bestSquared);
+    return wrapSplineDistance(bestDistance);
+}
+
 void recordTimingSegment(CarTiming& timing, double fromT, double toT, double fromTime, double toTime) {
     if (!std::isfinite(timing.lapStartedAt) || toT <= fromT) return;
 
@@ -1903,6 +2102,7 @@ void updateRaceTiming(double dt) {
     double tickStart = raceTime;
     raceTime += dt;
     for (CarState& car : cars) {
+        if (phase == SessionPhase::Racing && std::isfinite(finishTimes[&car-cars.data()])) continue;
         CarTiming& timing = car.timing;
         timing.continuousStep = true;
         glm::vec3 position(car.pose[3]);
@@ -1933,6 +2133,7 @@ void updateRaceTiming(double dt) {
 
         if (change < -0.5) {
             double finishTime = tickStart + dt * (1.0 - prevT) / step;
+            crossTimes[&car - cars.data()] = finishTime;
             recordTimingSegment(timing, prevT, 1.0, tickStart, finishTime);
             if (std::isfinite(timing.lapStartedAt)) {
                 timing.lastLap = finishTime - timing.lapStartedAt;
@@ -2039,9 +2240,10 @@ void updateRaceRules(float dt) {
             car.rules.slowTime = 0.0f;
             continue;
         }
-        bool stopped = speed < 2.5f;
+        bool standingLaunchGrace = phase == SessionPhase::Racing && raceTime < 5.0;
+        bool stopped = !standingLaunchGrace && speed < 2.5f;
         bool offTrack = !isOnRacingSurface(car);
-        bool suddenSlowdown = car.timing.continuousStep && car.prev.speed - speed > 1.0f && speed < 10.0f;
+        bool suddenSlowdown = !standingLaunchGrace && car.timing.continuousStep && car.prev.speed - speed > 1.0f && speed < 10.0f;
         car.rules.slowTime = stopped ? car.rules.slowTime + dt : 0.0f;
         bool slowHazard = car.rules.slowTime >= 0.6f || suddenSlowdown;
         if (offTrack || (slowHazard && (car.manual || !isYellow(car) || !yellowCarAhead(car)))) {
@@ -2220,7 +2422,8 @@ void updateManualCar(CarState& state, float dt) {
     state.pitStopCooldown = std::max(0.0f, state.pitStopCooldown - dt);
 
     glm::vec3 currentPos(state.pose[3]);
-    if (isInsidePitBox(currentPos, state.pitStation) && std::abs(state.speed) < 7.5f && state.pitStopCooldown <= 0.0f) {
+    if (isInsidePitBox(currentPos, state.pitStation) && std::abs(state.speed) < 7.5f &&
+        state.pitStopCooldown <= 0.0f && servicingCarAtStation(state.pitStation) < 0) {
         startPitStop(focusedCar, false);
         return;
     }
@@ -2264,11 +2467,16 @@ void updateManualCar(CarState& state, float dt) {
         if (forwardSpeed < 0.0f) {
             forwardSpeed = std::min(0.0f, forwardSpeed + brakeCapacity * dt);
         } else {
-            float requested = forwardSpeed < maxDriveSpeed ? DRIVE_ACCEL + ERS_ACCEL * boost : 0.0f;
+            float launchProgress = (phase == SessionPhase::Racing && launchEvaluated && raceTime >= launchTime && raceTime - launchTime < 1.6)
+                ? static_cast<float>((raceTime - launchTime) / 1.6) : 1.0f;
+            float launch = launchProgress < 1.0f ? glm::mix(launchQuality, 1.0f, launchProgress) : 1.0f;
+            float extraSpin = launchProgress < 1.0f ? launchWheelspin * (1.0f - launchProgress) : 0.0f;
+            float requested = forwardSpeed < maxDriveSpeed ? DRIVE_ACCEL * launch + ERS_ACCEL * boost : 0.0f;
             float tcStrength = tractionControl == TractionControl::Full ? 1.0f
                              : tractionControl == TractionControl::Medium ? 0.62f : 0.0f;
             float applied = glm::mix(requested, std::min(requested, driveCapacity), tcStrength);
-            driveSlip = 1.4f * std::max(0.0f, applied - driveCapacity) / std::max(3.0f, requested);
+            driveSlip = 1.4f * std::max(0.0f, applied - driveCapacity) / std::max(3.0f, requested)
+                      + extraSpin * (1.0f - 0.65f * tcStrength);
             float driveAccel = std::min(applied, driveCapacity) * (1.0f - 0.30f * glm::smoothstep(0.0f, 1.2f, driveSlip));
             forwardSpeed = std::max(0.0f, forwardSpeed + (driveAccel - drag) * dt);
         }
@@ -2539,15 +2747,20 @@ std::vector<glm::mat4> loadPineInstances() {
 void initCars() {
     for (int i = 0; i < CAR_COUNT; ++i) {
         CarState& state = cars[i];
-        state.pitStation = i;
+        int team = CAR_SETUPS[i].teamIndex;
+        state.teamIndex = team;
+        state.pitStation = team;
+        state.liveryIndex = i;
         state.speed = CAR_SETUPS[i].speed;
         state.cruiseSpeed = CAR_SETUPS[i].speed;
+        state.cornerGrip = CAR_SETUPS[i].cornerGrip;
         state.laneOffset = CAR_SETUPS[i].laneOffset;
         state.aiLane = CAR_SETUPS[i].laneOffset;
         state.distance = CAR_SETUPS[i].gridOffset;
-        state.accentColor = CAR_SETUPS[i].accentColor;
-        state.accentMix = CAR_SETUPS[i].accentMix;
-        state.liveryIndex = CAR_SETUPS[i].liveryIndex;
+        state.accentColor = glm::vec3(1.0f);
+        state.accentMix = 0.0f;
+        state.helmetAccentColor = glm::vec3(1.0f);
+        state.helmetAccentMix = 0.0f;
         fitTires(state, CAR_SETUPS[i].tireCompound, true);
         state.nextTireCompound = state.tireCompound;
         rebaseCarTiming(state, state.distance);
@@ -2584,10 +2797,8 @@ void initModels() {
     pineInstances = loadPineInstances();
     pineTreeAsset->model.SetupInstances(pineInstances);
 
-    carBodies[0] = loadModel("car_body");
-    carBodies[1] = loadModel("car_body_2");
-    carBodies[2] = loadModel("car_body_3");
     for (size_t i = 0; i < carBodies.size(); ++i) {
+        carBodies[i] = loadModel(CAR_SETUPS[i].modelName);
         carHelmets[i] = loadModel(carBodies[i]->name + "_helmet");
         carDrsFlaps[i] = loadModel(carBodies[i]->name + "_drs");
     }
@@ -2625,10 +2836,10 @@ void initLighting() {
 
     glGenBuffers(1, &lightPosSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightPosSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + CAR_COUNT) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + TEAM_COUNT + 1) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
     glGenBuffers(1, &lightColorSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightColorSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + CAR_COUNT) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + TEAM_COUNT + 1) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
     glGenBuffers(1, &tileCountSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, tileCountSSBO);
     glBufferData(GL_SHADER_STORAGE_BUFFER, tileCounts.size() * sizeof(int), nullptr, GL_DYNAMIC_DRAW);
@@ -2645,14 +2856,22 @@ void initLighting() {
 
 glm::vec3 currentPitSignalColor(int station) {
     float t = (float)glfwGetTime();
-    const auto& focus = cars[station];
-    if (focus.pitStopActive)
+    bool anyServicing = false;
+    bool anyRelease = false;
+    bool anyApproaching = false;
+    for (const CarState& car : cars) {
+        if (car.pitStation != station) continue;
+        if (car.pitStopActive) anyServicing = true;
+        else if (car.pitStopCooldown > 3.2f) anyRelease = true;
+        else if (car.pitRoute == PitRoute::Entering || isInsidePitLane(glm::vec3(car.renderPose[3]))) anyApproaching = true;
+    }
+    if (anyServicing)
         return glm::vec3(4.2f, 1.35f, 0.08f) * (0.55f + 0.45f * std::sin(t * 14.0f));
-    if (focus.pitStopCooldown > 3.2f) {
+    if (anyRelease) {
         float flash = 0.6f + 0.4f * std::sin(t * 18.0f);
         return glm::vec3(0.15f, 4.5f, 0.55f) * flash;
     }
-    if (isInsidePitLane(glm::vec3(focus.renderPose[3]))) {
+    if (anyApproaching) {
         float pulse = 0.7f + 0.3f * std::sin(t * 8.0f);
         return glm::vec3(0.20f, 3.6f, 1.10f) * pulse;
     }
@@ -2660,25 +2879,26 @@ glm::vec3 currentPitSignalColor(int station) {
 }
 
 void computePitMechanicTransforms(int station, std::array<glm::mat4, 4>& outTransforms) {
-    const auto& state = cars[station];
+    int activeIndex = servicingCarAtStation(station);
+    bool active = activeIndex >= 0;
     float t = (float)glfwGetTime();
-    float p = state.pitStopActive
-        ? glm::clamp(state.pitStopTimer / PIT_STOP_DURATION, 0.0f, 1.0f)
+    float p = active
+        ? glm::clamp(cars[activeIndex].pitStopTimer / PIT_STOP_DURATION, 0.0f, 1.0f)
         : 0.0f;
-    float approach = state.pitStopActive
+    float approach = active
         ? glm::smoothstep(0.0f, 0.22f, p) * (1.0f - glm::smoothstep(0.76f, 0.98f, p))
         : 0.0f;
-    float work = state.pitStopActive
+    float work = active
         ? glm::smoothstep(0.20f, 0.28f, p) * (1.0f - glm::smoothstep(0.70f, 0.78f, p))
         : 0.0f;
 
-    glm::vec3 boxCenter = state.pitStopActive ? glm::vec3(state.renderPose[3]) : pitStations[state.pitStation];
+    glm::vec3 boxCenter = active ? glm::vec3(cars[activeIndex].renderPose[3]) : pitStations[station];
     boxCenter.y = 0.0f;
 
     for (int i = 0; i < 4; ++i) {
         float sideSign = (i % 2 == 0) ? -1.0f : 1.0f;
         float axleX = (i < 2) ? 1.50f : -1.50f;
-        glm::vec3 standbyPos(pitStations[state.pitStation].x + axleX, 0.0f, pitStations[state.pitStation].z + sideSign * 2.35f);
+        glm::vec3 standbyPos(pitStations[station].x + axleX, 0.0f, pitStations[station].z + sideSign * 2.35f);
         glm::vec3 workPos(boxCenter.x + axleX, 0.0f, boxCenter.z + sideSign * 1.48f);
 
         float gunJitter = work * 0.04f * std::sin(t * 34.0f + i * 1.7f);
@@ -2714,9 +2934,14 @@ void updateLighting(const glm::mat4& vp, const glm::mat4& viewMatrix) {
             lightColorIntensity.emplace_back(light.color, 1.0f);
         }
     }
-    for (int i = 0; i < CAR_COUNT; ++i) {
+    for (int i = 0; i < TEAM_COUNT; ++i) {
         lightPosRadius.emplace_back(pitStations[i] + glm::vec3(0,3.9f,0), 16.f);
         lightColorIntensity.emplace_back(currentPitSignalColor(i)*0.42f, 1.f);
+    }
+    if (phase == SessionPhase::Grid && litStartLights > 0) {
+        float strength = 0.6f + 0.55f * litStartLights;
+        lightPosRadius.emplace_back(glm::vec3(0.0f, 7.6f, 40.0f), 60.0f);
+        lightColorIntensity.emplace_back(glm::vec3(2.8f, 0.14f, 0.08f) * strength, 1.0f);
     }
 
     std::fill(tileCounts.begin(), tileCounts.end(), 0);
@@ -3478,7 +3703,9 @@ void renderRaceStatus(const CarState& car) {
         else ImGui::TextDisabled("S%zu", sector + 1);
     }
     ImGui::SameLine();
-    const char* reason = rules.lastPenalty == RacePenalty::YellowPass ? "Yellow pass" : "Pit speeding";
+    const char* reason = rules.lastPenalty == RacePenalty::YellowPass ? "Yellow pass"
+                       : rules.lastPenalty == RacePenalty::JumpStart  ? "Jump start"
+                       : "Pit speeding";
     if (rules.penaltyHold > 0.0f && car.pitStopActive) {
         ImGui::TextColored(yellow, "| Serving %.1f s", rules.penaltyHold);
     } else if (rules.penaltyPending > 0.0f) {
@@ -3567,7 +3794,9 @@ void renderRadioBanner() {
                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
     ImGui::TextColored(ImVec4(0.35f, 0.93f, 0.62f, 1), "ON AIR");
     ImGui::SameLine();
-    ImGui::Text("TEAM RADIO  /  CAR #%d", focusedCar + 1);
+    const auto& radioDriver = CAR_SETUPS[focusedCar];
+    ImGui::Text("TEAM RADIO  /  #%d %s (%s)", radioDriver.driverNumber, radioDriver.driverName,
+                TEAMS[radioDriver.teamIndex].name);
     ImGui::TextWrapped("%s", radioChannel.transmission.c_str());
     ImGui::End();
 }
@@ -3578,19 +3807,22 @@ void renderLiveTiming() {
     const ImVec4 purple(0.82f, 0.54f, 1.0f, 1.0f);
     const ImVec4 green(0.40f, 0.90f, 0.60f, 1.0f);
     const ImVec4 yellow(1.0f, 0.83f, 0.35f, 1.0f);
-    const char* liveryNames[] = {"Rosso", "UTCN", "Papaya"};
-    const ImVec4 liveryColors[] = {{1.0f, 0.39f, 0.39f, 1.0f}, {0.50f, 0.68f, 1.0f, 1.0f},
-                                  {1.0f, 0.64f, 0.35f, 1.0f}};
 
     const auto order = raceOrder();
-    const auto& focus = cars[focusedCar].timing;
-    ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 12.0f, 12.0f),
+    const auto& focusCar = cars[focusedCar];
+    const auto& focus = focusCar.timing;
+    const auto displaySize = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(displaySize.x - 12.0f, 12.0f),
                             ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                        ImVec2(displaySize.x - 24.0f, std::max(260.0f, displaySize.y - 24.0f)));
     ImGui::SetNextWindowBgAlpha(0.90f);
     ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
     if (!showUI) flags |= ImGuiWindowFlags_NoInputs;
     if (ImGui::Begin("Live Timing / Leaderboard", showUI ? &showLiveTiming : nullptr, flags)) {
-        ImGui::Text("#%d  Lap %d  %s", focusedCar + 1, std::max(1, focus.completedLaps + 1),
+        const auto& focusSetup = CAR_SETUPS[focusedCar];
+        ImGui::Text("#%d %s (%s)  Lap %d  %s", focusSetup.driverNumber, focusSetup.driverName,
+                    TEAMS[focusCar.teamIndex].name, std::max(1, focus.completedLaps + 1),
                     formatLapTime(raceTime - focus.lapStartedAt).c_str());
         ImGui::SameLine();
         ImGui::TextDisabled("|  Last Lap %s", formatLapTime(focus.lastLap).c_str());
@@ -3603,14 +3835,18 @@ void renderLiveTiming() {
             ImGui::TextDisabled("|  Live Delta --");
         }
         ImGui::TextDisabled("%s", currentModeLabel());
-        renderRaceStatus(cars[focusedCar]);
+        renderRaceStatus(focusCar);
         renderPitStrategy(true);
 
+        float maxTableHeight = std::max(180.0f, displaySize.y - 230.0f);
+        float wantedTableHeight = (CAR_COUNT + 1) * (ImGui::GetTextLineHeightWithSpacing() + 2.0f) + 6.0f;
+        bool scrollTable = wantedTableHeight > maxTableHeight;
         ImGuiTableFlags tableFlags = ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg |
                                     ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_NoSavedSettings;
-        if (ImGui::BeginTable("Timing", 9, tableFlags)) {
-            ImGui::TableSetupColumn("P");
-            ImGui::TableSetupColumn("Car / livery", 0, ImGui::CalcTextSize("Car / livery").x);
+        if (scrollTable) tableFlags |= ImGuiTableFlags_ScrollY;
+        if (ImGui::BeginTable("Timing", 9, tableFlags, ImVec2(0.0f, scrollTable ? maxTableHeight : 0.0f))) {
+            ImGui::TableSetupColumn("P", 0, ImGui::CalcTextSize("20").x);
+            ImGui::TableSetupColumn("Driver / Team", 0, ImGui::CalcTextSize("#27 N. Hulkenberg (AUD)").x);
             ImGui::TableSetupColumn("Tire wear", 0, ImGui::CalcTextSize("Medium 100%").x);
             ImGui::TableSetupColumn("Gap (s)", 0, ImGui::CalcTextSize("+99 Laps").x);
             ImGui::TableSetupColumn("Int (s)", 0, ImGui::CalcTextSize("+99 Laps").x);
@@ -3618,12 +3854,15 @@ void renderLiveTiming() {
                 ImGui::TableSetupColumn(sector, 0, ImGui::CalcTextSize("99.999").x);
             }
             ImGui::TableSetupColumn("Best Lap", 0, ImGui::CalcTextSize("9:59.999").x);
+            if (scrollTable) ImGui::TableSetupScrollFreeze(0, 1);
             ImGui::TableHeadersRow();
 
             for (int row = 0; row < CAR_COUNT; ++row) {
                 int index = order[row];
                 const CarState& car = cars[index];
                 const CarTiming& timing = car.timing;
+                const auto& setup = CAR_SETUPS[index];
+                const auto& team = TEAMS[car.teamIndex];
                 const auto& tire = TIRE_COMPOUNDS[car.tireCompound];
                 std::string_view tireName(tire.name);
                 tireName = tireName.substr(0, tireName.find(' '));
@@ -3635,8 +3874,17 @@ void renderLiveTiming() {
                 ImGui::TableNextColumn();
                 ImGui::Text("%d", row + 1);
                 ImGui::TableNextColumn();
-                ImGui::TextColored(car.accentMix > 0.0f ? green : liveryColors[car.liveryIndex],
-                                   "#%d %s", index + 1, liveryNames[car.liveryIndex]);
+                ImVec4 teamColor(team.uiColor.r, team.uiColor.g, team.uiColor.b, 1.0f);
+                char carLabel[64];
+                std::snprintf(carLabel, sizeof(carLabel), "#%d %s (%s)",
+                              setup.driverNumber, setup.shortName, team.shortCode);
+                ImGui::PushStyleColor(ImGuiCol_Text, teamColor);
+                if (ImGui::Selectable(carLabel, index == focusedCar, ImGuiSelectableFlags_None) && showUI && !driveMode && index != focusedCar) {
+                    focusedCar = index;
+                    radioChannel.changeDriver();
+                    if (followView == FollowView::Chase) snapChaseCamera();
+                }
+                ImGui::PopStyleColor();
                 ImGui::TableNextColumn();
                 ImGui::TextColored(ImVec4(tire.color.r, tire.color.g, tire.color.b, 1.0f), "%.*s %.0f%%",
                                    static_cast<int>(tireName.size()), tireName.data(), averageTireWear(car) * 100.0f);
@@ -3807,9 +4055,33 @@ void renderUI() {
     ImGui::Separator();
 
     ImGui::TextUnformatted("Driving & Pit Stop");
-    ImGui::Text("Wetness: %.0f%% | Car: #%d", trackWetness * 100.0f, focusedCar + 1);
-    ImGui::SliderFloat("AI Pace", &aiPace, 0.75f, 1.30f, "%.2fx");
     CarState& focus = cars[focusedCar];
+    const auto& focusDriver = CAR_SETUPS[focusedCar];
+    const TeamInfo& focusTeam = TEAMS[focus.teamIndex];
+    ImGui::Text("Wetness: %.0f%% | #%d %s (%s)", trackWetness * 100.0f,
+                focusDriver.driverNumber, focusDriver.driverName, focusTeam.name);
+    ImGui::BeginDisabled(driveMode);
+    char currentCarLabel[96];
+    std::snprintf(currentCarLabel, sizeof(currentCarLabel), "#%d %s - %s (Box %d)",
+                  focusDriver.driverNumber, focusDriver.driverName, focusTeam.name, focus.pitStation + 1);
+    if (ImGui::BeginCombo("Driver (B)", currentCarLabel)) {
+        for (int i = 0; i < CAR_COUNT; ++i) {
+            const auto& d = CAR_SETUPS[i];
+            char itemLabel[96];
+            std::snprintf(itemLabel, sizeof(itemLabel), "#%d %s - %s (Box %d)",
+                          d.driverNumber, d.driverName, TEAMS[d.teamIndex].name, cars[i].pitStation + 1);
+            bool selected = (i == focusedCar);
+            if (ImGui::Selectable(itemLabel, selected) && !selected) {
+                focusedCar = i;
+                radioChannel.changeDriver();
+                if (followView == FollowView::Chase) snapChaseCamera();
+            }
+            if (selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+    ImGui::SliderFloat("AI Pace", &aiPace, 0.75f, 1.30f, "%.2fx");
     glm::vec3 focusPos(focus.renderPose[3]);
     const TireCompoundInfo& currentTire = TIRE_COMPOUNDS[focus.tireCompound];
     ImGui::AlignTextToFramePadding();
@@ -3832,14 +4104,15 @@ void renderUI() {
     } else if (focus.pitStopCooldown > 3.2f) {
         pitStatus = "PIT STOP COMPLETE - GO! GO!";
         statusColor = ImVec4(0.25f, 1.0f, 0.45f, 1.0f);
-    } else if (isInsidePitBox(focusPos, focusedCar)) {
+    } else if (isInsidePitBox(focusPos, focus.pitStation)) {
         pitStatus = "IN PIT BOX (Slow down < 7.5 m/s or press E)";
         statusColor = ImVec4(0.30f, 1.0f, 0.65f, 1.0f);
     } else if (isInsidePitLane(focusPos)) {
-        pitStatus = "IN PIT LANE (Enter Red/Yellow Box or press E)";
+        pitStatus = "IN PIT LANE (Enter Team Box or press E)";
         statusColor = ImVec4(0.35f, 0.90f, 1.0f, 1.0f);
     }
-    ImGui::TextColored(statusColor, "Garage %d of 4 (entry order) | %s", focusedCar + 1, pitStatus);
+    ImGui::TextColored(statusColor, "Team Garage %d of %d (%s) | %s",
+                       focus.pitStation + 1, TEAM_COUNT, focusTeam.name, pitStatus);
 
     float pitProgress = focus.pitStopActive
         ? glm::clamp(focus.pitStopTimer / PIT_STOP_DURATION, 0.0f, 1.0f)
@@ -3868,7 +4141,10 @@ void renderUI() {
     if (ImGui::Button("Reset Car")) resetFocusedCar();
     if (ImGui::Button("Next camera (V)")) cycleFollowView();
     ImGui::SameLine();
-    if (ImGui::Button(cameraTour ? "Stop Presentation Tour" : "Presentation Tour")) toggleCameraTour();
+    if (phase == SessionPhase::Practice && ImGui::Button(cameraTour ? "Stop Presentation Tour" : "Presentation Tour")) toggleCameraTour();
+    if (ImGui::Button("Return to Starting Menu (F2)")) {
+        enterMenu();
+    }
 
     ImGui::End();
 }
@@ -4084,6 +4360,7 @@ void cycleFollowView() {
 }
 
 void toggleCameraTour() {
+    if (phase == SessionPhase::Racing) return;
     cameraTour = !cameraTour;
     tourTime = 0.0f;
     if (cameraTour) {
@@ -4121,8 +4398,9 @@ void updateOnboardCamera(float dt) {
     // Model space is +X forward, +Y up, +Z right. The interpolated body
     // transform already includes suspension pitch, roll, kerb motion and scale.
     glm::vec3 eye = cockpit ? glm::vec3(-0.06f, 0.76f, 0) : glm::vec3(-0.40f, 1.115f, 0);
+    float gridVib = (phase == SessionPhase::Grid || clutchHeld) ? (0.0005f + 0.0022f * gridRevs) : 0.0f;
     eye.x -= 0.015f * head.accel;
-    eye.y += 0.002f * head.speedFraction * std::sin(head.vibrationPhase);
+    eye.y += (0.002f * head.speedFraction + gridVib) * std::sin(head.vibrationPhase);
     eye.z += 0.014f * head.steer;
     float yaw = glm::radians(48.f * head.glance - 6.f * head.steer);
     float pitch = glm::radians((cockpit ? -4.f : -10.f) + 1.8f * head.accel);
@@ -4137,6 +4415,33 @@ void updateOnboardCamera(float dt) {
 }
 
 void updateCamera(float dt) {
+    if (phase == SessionPhase::Menu) {
+        menuOrbitAngle += dt * 0.14f;
+        const CarState& hero = cars[selectedDriver];
+        glm::vec3 carPos(hero.renderPose[3]);
+        glm::vec3 forward(std::cos(hero.yaw), 0.0f, -std::sin(hero.yaw));
+        glm::vec3 right(std::sin(hero.yaw), 0.0f, std::cos(hero.yaw));
+        float sway = std::sin(menuOrbitAngle) * 0.28f;
+        glm::vec3 desiredPos = carPos + forward * (6.2f + std::cos(menuOrbitAngle) * 0.6f)
+                             + right * (3.4f + sway * 2.2f)
+                             + glm::vec3(0.0f, 2.05f, 0.0f);
+        glm::vec3 desiredTarget = carPos + forward * 0.4f - right * 0.85f + glm::vec3(0.0f, 0.62f, 0.0f);
+        static bool menuCamInit = false;
+        static glm::vec3 menuCamPos(0.0f), menuCamTarget(0.0f);
+        if (!menuCamInit) {
+            menuCamPos = desiredPos;
+            menuCamTarget = desiredTarget;
+            menuCamInit = true;
+        } else {
+            float blend = 1.0f - std::exp(-5.0f * dt);
+            menuCamPos = glm::mix(menuCamPos, desiredPos, blend);
+            menuCamTarget = glm::mix(menuCamTarget, desiredTarget, blend);
+        }
+        myCamera.setView(menuCamPos, menuCamTarget);
+        view = myCamera.getViewMatrix();
+        return;
+    }
+
     static FollowView lastView = FollowView::Free;
     static int lastDriver = -1;
     static bool lastTour = false;
@@ -4207,7 +4512,7 @@ void renderShadowPass() {
     }
     if (containersAsset) drawDepth(containersAsset->model, containersAsset->transform);
     if (towerAsset) drawDepth(towerAsset->model, towerAsset->transform);
-    for (int i = 0; i < CAR_COUNT; ++i) {
+    for (int i = 0; i < TEAM_COUNT; ++i) {
         glm::mat4 box = glm::translate(glm::mat4(1), glm::vec3(pitStations[i].x,0,0));
         std::array<glm::mat4,4> crew;
         computePitMechanicTransforms(i,crew);
@@ -4472,12 +4777,12 @@ void renderScene(float dt) {
     if (treesAsset) drawLit(treesAsset->model, treesAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f);
     if (containersAsset) drawLit(containersAsset->model, containersAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f);
     if (towerAsset) drawLit(towerAsset->model, towerAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f);
-    for (int i = 0; i < CAR_COUNT; ++i) {
+    for (int i = 0; i < TEAM_COUNT; ++i) {
         glm::mat4 box = glm::translate(glm::mat4(1), glm::vec3(pitStations[i].x,0,0));
         std::array<glm::mat4,4> crew;
         computePitMechanicTransforms(i,crew);
-        drawLit(pitBoxAsset->model, box, crewColors[i], .35f, 0, currentPitSignalColor(i));
-        for (const auto& mechanic : crew) drawLit(pitMechanicAsset->model, mechanic, crewColors[i], .65f, 0);
+        drawLit(pitBoxAsset->model, box, TEAMS[i].crewColor, .35f, 0, currentPitSignalColor(i));
+        for (const auto& mechanic : crew) drawLit(pitMechanicAsset->model, mechanic, TEAMS[i].crewColor, .65f, 0);
     }
     if (pineTreeAsset && !pineInstances.empty()) {
         glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(pineTreeAsset->transform)));
@@ -4524,7 +4829,7 @@ void renderScene(float dt) {
             drawLit(carBodies[liv]->model, state.bodyTransform, state.accentColor, state.accentMix, 0.0f, rainLightEmissive);
         }
         if (carHelmets[liv] && (c != focusedCar || followView != FollowView::Cockpit)) {
-            drawLit(carHelmets[liv]->model, state.bodyTransform, state.accentColor, state.accentMix, 0.0f);
+            drawLit(carHelmets[liv]->model, state.bodyTransform, state.helmetAccentColor, state.helmetAccentMix, 0.0f);
         }
         if (carDrsFlaps[liv]) {
             drawLit(carDrsFlaps[liv]->model, state.drsTransform, state.accentColor, state.accentMix, 0.0f);
@@ -4562,6 +4867,8 @@ void updateRaceAudio(float dt) {
     frame.driver = focusedCar;
     frame.mix = audioMix;
     frame.radioTone = radioChannel.toneSequence;
+    frame.startTone = startBeepSeq;
+    frame.startToneHz = startBeepHz;
     if (external) {
         frame.proximity = 1.0f / (1 + distance * 0.025f);
         if (lastDriver == focusedCar && lastExternal && dt > 0) {
@@ -4595,6 +4902,11 @@ void updateRaceAudio(float dt) {
                                              * glm::smoothstep(15.f,32.f,std::max(frame.speed,groundSpeed(other))));
         }
     }
+    if (phase == SessionPhase::Grid || clutchHeld) {
+        frame.freeRevs = gridRevs;
+        frame.throttle = pressedKeys[GLFW_KEY_W] ? 1.f : 0.f;
+    }
+    if (phase == SessionPhase::Menu || phase == SessionPhase::Finished) frame.mix.muted = true;
     RaceAudio::submit(frame);
 }
 
@@ -4605,6 +4917,533 @@ void cleanup() {
     if (racingLineVBO) glDeleteBuffers(1, &racingLineVBO);
     if (racingLineShader.shaderProgram) glDeleteProgram(racingLineShader.shaderProgram);
     myWindow.Delete();
+}
+
+void evaluateLaunch(float revs, double reaction) {
+    launchRevs = revs;
+    launchTime = raceTime;
+    reactionTime = reaction;
+    launchEvaluated = true;
+    if (jumpStartPenalty) {
+        launchQuality = 0.78f;
+        launchWheelspin = 0.25f;
+        launchVerdict = "JUMP START (+5s PENALTY)";
+        return;
+    }
+    if (revs >= LAUNCH_OPT_MIN && revs <= LAUNCH_OPT_MAX) {
+        if (std::abs(revs - LAUNCH_OPT_SWEET) <= 0.055f) {
+            launchQuality = 1.18f;
+            launchWheelspin = 0.03f;
+            launchVerdict = "OPTIMAL LAUNCH!";
+        } else {
+            launchQuality = 1.10f;
+            launchWheelspin = 0.08f;
+            launchVerdict = "GOOD LAUNCH";
+        }
+    } else if (revs < LAUNCH_OPT_MIN) {
+        launchQuality = glm::mix(0.56f, 0.92f, glm::clamp(revs / LAUNCH_OPT_MIN, 0.0f, 1.0f));
+        launchWheelspin = 0.0f;
+        launchVerdict = revs < 0.40f ? "ANTI-STALL / BOGGED" : "LOW REVS START";
+    } else {
+        float over = glm::clamp((revs - LAUNCH_OPT_MAX) / (1.0f - LAUNCH_OPT_MAX), 0.0f, 1.0f);
+        launchQuality = glm::mix(0.90f, 0.72f, over);
+        launchWheelspin = glm::mix(0.35f, 0.95f, over);
+        launchVerdict = "EXCESSIVE WHEELSPIN";
+    }
+}
+
+void enterMenu() {
+    phase = SessionPhase::Menu;
+    driveMode = false;
+    cameraTour = false;
+    showUI = false;
+    followView = FollowView::Free;
+    litStartLights = 0;
+    clutchHeld = false;
+    clutchArmed = false;
+    cars = {};
+    initCars();
+    updateCars(0.0f);
+    for (CarState& state : cars) {
+        state.speed = 0.0f;
+        syncCarRenderState(state);
+    }
+    focusedCar = selectedDriver;
+    cursorDisabled = false;
+    taaFirstFrame = true;
+    std::fill(pressedKeys, pressedKeys + 1024, GL_FALSE);
+    glfwSetInputMode(myWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+}
+
+void startSession(bool practice) {
+    cars = {};
+    raceTime = 0;
+    sessionBestLap = NO_TIME;
+    sessionBestSectors.fill(NO_TIME);
+    yellowHold.fill(0);
+    weather = WeatherDirector{};
+    weather.dynamic = dynamicWeatherStart;
+    weather.manualPhase = WeatherPhase::Clear;
+    forecast = weather.forecast();
+    radioChannel.changeDriver();
+    carsMoving = true;
+    driveMode = cameraTour = false;
+    followView = FollowView::Free;
+    focusedCar = selectedDriver;
+    initCars();
+    if (!practice) {
+        fitTires(cars[selectedDriver], selectedStartTyre, true);
+        cars[selectedDriver].nextTireCompound = selectedStartTyre;
+    }
+    updateCars(0);
+    for (auto& car : cars) {
+        if (!practice) car.speed = car.timing.trackSpeed = 0;
+        syncCarRenderState(car);
+    }
+    clutchHeld = false;
+    clutchArmed = false;
+    jumpStartPenalty = false;
+    launchEvaluated = false;
+    finalLapRadioSent = false;
+    launchQuality = 1.0f;
+    launchWheelspin = 0.0f;
+    launchVerdict.clear();
+    launchTime = 0;
+    reactionTime = NO_TIME;
+    litStartLights = 0;
+    startClock = gridRevs = launchRevs = 0;
+    winnerTime = NO_TIME;
+    finishTimes.fill(NO_TIME);
+    crossTimes.fill(NO_TIME);
+    static std::mt19937 generator(std::random_device{}());
+    lightsOutAt = 5.0f + std::uniform_real_distribution<float>(0.6f, 2.4f)(generator);
+    std::uniform_real_distribution<float> aiReactDist(0.18f, 0.42f);
+    for (int i = 0; i < CAR_COUNT; ++i) {
+        aiReactionDelay[i] = aiReactDist(generator);
+    }
+    phase = practice ? SessionPhase::Practice : SessionPhase::Grid;
+    if (!practice) {
+        enterDriveMode();
+        followView = selectedStartCamera == 1 ? FollowView::Cockpit
+                   : selectedStartCamera == 2 ? FollowView::TCam
+                   : FollowView::Chase;
+        snapChaseCamera();
+        radioChannel.queue(RadioTopic::Report,
+                           manualClutchMode
+                               ? "All cars on the grid. Hold Left Ctrl and tune revs into the green window."
+                               : "All cars on the grid. Feather W to hold optimal launch RPM for lights out.",
+                           0.0);
+    }
+    showUI = false;
+    cursorDisabled = true;
+    firstMouse = taaFirstFrame = true;
+    std::fill(pressedKeys, pressedKeys + 1024, GL_FALSE);
+    glfwSetInputMode(myWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+}
+
+void sessionTick() {
+    if (phase == SessionPhase::Menu || phase == SessionPhase::Finished) return;
+    if (phase == SessionPhase::Grid) {
+        startClock += FIXED_DT;
+        int lit = std::clamp(static_cast<int>(startClock), 0, 5);
+        if (lit > litStartLights) {
+            litStartLights = lit;
+            startBeepHz = 523.0f;
+            ++startBeepSeq;
+        }
+        if (pressedKeys[GLFW_KEY_LEFT_CONTROL]) clutchArmed = true;
+        if (clutchArmed && !pressedKeys[GLFW_KEY_LEFT_CONTROL] && startClock >= 1.0f &&
+            startClock < lightsOutAt && !jumpStartPenalty) {
+            jumpStartPenalty = true;
+            addRacePenalty(cars[focusedCar], RacePenalty::JumpStart);
+            radioChannel.queue(RadioTopic::Report, "Jump start detected. Five second penalty.", 0.0);
+        }
+    }
+    if (phase == SessionPhase::Grid || clutchHeld) {
+        float target = pressedKeys[GLFW_KEY_W] ? 1.0f : 0.0f;
+        gridRevs += (target - gridRevs) * (1.0f - std::exp(-FIXED_DT * (target > 0.5f ? 3.1f : 1.9f)));
+        if (phase == SessionPhase::Grid && startClock >= lightsOutAt) {
+            litStartLights = 0;
+            startBeepHz = 1046.0f;
+            ++startBeepSeq;
+            clutchHeld = pressedKeys[GLFW_KEY_LEFT_CONTROL];
+            phase = SessionPhase::Racing;
+            if (!clutchHeld && (pressedKeys[GLFW_KEY_W] || !manualClutchMode)) {
+                evaluateLaunch(gridRevs, 0.0);
+            }
+        } else if (clutchHeld && !pressedKeys[GLFW_KEY_LEFT_CONTROL]) {
+            clutchHeld = false;
+            evaluateLaunch(gridRevs, raceTime);
+        }
+        if (phase == SessionPhase::Grid) return;
+    }
+    if (phase == SessionPhase::Racing && !clutchHeld && !launchEvaluated && pressedKeys[GLFW_KEY_W]) {
+        evaluateLaunch(gridRevs, raceTime);
+    }
+    snapshotCars();
+    updateTrackWetness(FIXED_DT);
+    if (driveMode && !clutchHeld) updateManualCar(cars[focusedCar], FIXED_DT);
+    updateCars(FIXED_DT);
+    crossTimes.fill(NO_TIME);
+    updateRaceTiming(FIXED_DT);
+    updateRaceRules(FIXED_DT);
+    processMovement(FIXED_DT);
+    if (phase != SessionPhase::Racing) return;
+    if (!finalLapRadioSent && raceLaps > 1 && cars[selectedDriver].timing.completedLaps == raceLaps - 1) {
+        finalLapRadioSent = true;
+        radioChannel.queue(RadioTopic::Report, "Final lap! Push to the chequered flag.", 0.0);
+    }
+    for (int i = 0; i < CAR_COUNT; ++i)
+        if (cars[i].timing.completedLaps >= raceLaps) winnerTime = std::min(winnerTime, crossTimes[i]);
+    if (!std::isfinite(winnerTime)) return;
+    for (int i = 0; i < CAR_COUNT; ++i)
+        if (std::isfinite(crossTimes[i]) && crossTimes[i] >= winnerTime && !std::isfinite(finishTimes[i]))
+            finishTimes[i] = crossTimes[i];
+    if (std::isfinite(finishTimes[selectedDriver])) {
+        phase = SessionPhase::Finished;
+        cursorDisabled = false;
+        glfwSetInputMode(myWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    }
+}
+
+std::array<int, CAR_COUNT> finalClassification() {
+    std::array<int, CAR_COUNT> order;
+    std::iota(order.begin(), order.end(), 0);
+    auto effectiveTime = [](int idx) {
+        return std::isfinite(finishTimes[idx]) ? finishTimes[idx] + cars[idx].rules.penaltyPending : NO_TIME;
+    };
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        bool finA = std::isfinite(finishTimes[a]), finB = std::isfinite(finishTimes[b]);
+        if (finA != finB) return finA;
+        if (finA && finB) {
+            if (cars[a].timing.completedLaps != cars[b].timing.completedLaps)
+                return cars[a].timing.completedLaps > cars[b].timing.completedLaps;
+            return effectiveTime(a) < effectiveTime(b);
+        }
+        return cars[a].timing.raceProgress() > cars[b].timing.raceProgress();
+    });
+    return order;
+}
+
+void renderGrandPrix() {
+    if (phase == SessionPhase::Practice) return;
+    const auto size = ImGui::GetIO().DisplaySize;
+
+    if (phase == SessionPhase::Menu) {
+        ImGui::SetNextWindowPos(ImVec2(28.0f, size.y * 0.5f), ImGuiCond_Always, ImVec2(0.0f, 0.5f));
+        ImGui::SetNextWindowBgAlpha(0.93f);
+        ImGui::SetNextWindowSize(ImVec2(std::min(430.0f, size.x - 40.0f), 0.0f));
+        ImGui::Begin("##GrandPrixMenu", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_AlwaysAutoResize);
+
+        ImGui::TextColored(ImVec4(1.0f, 0.24f, 0.20f, 1.0f), "FORMULA 1  |  2026 SEASON");
+        ImGui::SetWindowFontScale(1.25f);
+        ImGui::TextUnformatted("ITALIAN GRAND PRIX");
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::TextDisabled("Autodromo Nazionale Monza  |  5.793 km  |  20 Cars / 10 Teams");
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        const auto& drv = CAR_SETUPS[selectedDriver];
+        const auto& team = TEAMS[drv.teamIndex];
+        ImVec4 teamCol(team.uiColor.r, team.uiColor.g, team.uiColor.b, 1.0f);
+
+        ImGui::TextUnformatted("Select Driver");
+        if (ImGui::Button("<", ImVec2(28, 0))) selectedDriver = (selectedDriver + CAR_COUNT - 1) % CAR_COUNT;
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(-36.0f);
+        char preview[96];
+        std::snprintf(preview, sizeof(preview), "#%d %s  -  %s", drv.driverNumber, drv.driverName, team.name);
+        if (ImGui::BeginCombo("##DriverCombo", preview)) {
+            for (int i = 0; i < CAR_COUNT; ++i) {
+                const auto& d = CAR_SETUPS[i];
+                const auto& t = TEAMS[d.teamIndex];
+                char label[96];
+                std::snprintf(label, sizeof(label), "P%-2d  #%-2d %-17s  %s", i + 1, d.driverNumber, d.driverName, t.name);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(t.uiColor.r, t.uiColor.g, t.uiColor.b, 1.0f));
+                if (ImGui::Selectable(label, i == selectedDriver)) selectedDriver = i;
+                ImGui::PopStyleColor();
+                if (i == selectedDriver) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(">", ImVec2(28, 0))) selectedDriver = (selectedDriver + 1) % CAR_COUNT;
+
+        ImGui::ColorButton("##MenuTeamSwatch", teamCol,
+                           ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, ImVec2(14, 14));
+        ImGui::SameLine();
+        ImGui::TextColored(teamCol, "%s", team.name);
+        ImGui::SameLine();
+        ImGui::TextDisabled("|  Grid P%d  |  Car #%d  |  Pit Box %d",
+                            selectedDriver + 1, drv.driverNumber, drv.teamIndex + 1);
+
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Race Distance");
+        for (int laps : {5, 10, 20, 53}) {
+            if (laps != 5) ImGui::SameLine();
+            std::string label = laps == 53 ? "Full Monza (53)" : std::to_string(laps) + " Laps";
+            ImGui::RadioButton(label.c_str(), &raceLaps, laps);
+        }
+
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Starting Tyres");
+        for (int c = 0; c < 3; ++c) {
+            if (c != 0) ImGui::SameLine();
+            const auto& tc = TIRE_COMPOUNDS[c];
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(tc.color.r, tc.color.g, tc.color.b, 1.0f));
+            const char* shortNames[] = {"Soft", "Medium", "Hard"};
+            ImGui::RadioButton(shortNames[c], &selectedStartTyre, c);
+            ImGui::PopStyleColor();
+        }
+
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Start Camera");
+        const char* camLabels[] = {"Chase", "Cockpit", "T-Cam"};
+        for (int c = 0; c < 3; ++c) {
+            if (c != 0) ImGui::SameLine();
+            ImGui::RadioButton(camLabels[c], &selectedStartCamera, c);
+        }
+
+        ImGui::Spacing();
+        int clutchIdx = manualClutchMode ? 1 : 0;
+        ImGui::TextUnformatted("Launch Clutch");
+        ImGui::RadioButton("Auto Clutch (Ctrl optional)", &clutchIdx, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("Manual (Left Ctrl)", &clutchIdx, 1);
+        manualClutchMode = (clutchIdx == 1);
+
+        int weatherIdx = dynamicWeatherStart ? 1 : 0;
+        ImGui::TextUnformatted("Weather");
+        ImGui::RadioButton("Dry Clear", &weatherIdx, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("Dynamic Monza", &weatherIdx, 1);
+        dynamicWeatherStart = (weatherIdx == 1);
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.10f, 0.09f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.14f, 0.12f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.60f, 0.07f, 0.07f, 1.0f));
+        if (ImGui::Button("START GRAND PRIX", ImVec2(-1, 40))) startSession(false);
+        ImGui::PopStyleColor(3);
+        if (ImGui::Button("Free Practice / Explore Monza", ImVec2(-1, 28))) startSession(true);
+        ImGui::Spacing();
+        ImGui::TextDisabled("Grid: W tune RPM into green zone | Left Ctrl clutch | V camera | F2 menu");
+        ImGui::End();
+        return;
+    }
+
+    if (phase == SessionPhase::Finished) {
+        const auto order = finalClassification();
+        int playerPos = 1;
+        for (int i = 0; i < CAR_COUNT; ++i) {
+            if (order[i] == selectedDriver) { playerPos = i + 1; break; }
+        }
+        const auto& drv = CAR_SETUPS[selectedDriver];
+        const auto& team = TEAMS[drv.teamIndex];
+        double playerTotal = finishTimes[selectedDriver] + cars[selectedDriver].rules.penaltyPending;
+        double winnerEffective = finishTimes[order[0]] + cars[order[0]].rules.penaltyPending;
+
+        ImGui::SetNextWindowPos(ImVec2(size.x * 0.5f, size.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowBgAlpha(0.95f);
+        ImGui::SetNextWindowSize(ImVec2(std::min(560.0f, size.x - 24.0f), 0.0f));
+        ImGui::Begin("##GrandPrixResults", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_AlwaysAutoResize);
+
+        ImVec4 bannerCol = playerPos == 1 ? ImVec4(1.0f, 0.84f, 0.22f, 1.0f)
+                         : playerPos <= 3 ? ImVec4(0.45f, 0.92f, 0.62f, 1.0f)
+                         : ImVec4(0.92f, 0.94f, 0.98f, 1.0f);
+        ImGui::TextColored(bannerCol, playerPos == 1 ? "CHEQUERED FLAG  -  ITALIAN GRAND PRIX WINNER!"
+                                                     : "CHEQUERED FLAG  -  RACE CLASSIFICATION");
+        ImGui::Separator();
+        ImGui::Text("P%d  #%d %s (%s)  |  %d Laps", playerPos, drv.driverNumber, drv.driverName, team.name, raceLaps);
+        if (cars[selectedDriver].rules.penaltyPending > 0.0f) {
+            ImGui::Text("Total Time: %s (+%.0fs pen)  |  Best Lap: %s",
+                        formatLapTime(playerTotal).c_str(), cars[selectedDriver].rules.penaltyPending,
+                        formatLapTime(cars[selectedDriver].timing.bestLap).c_str());
+        } else {
+            ImGui::Text("Total Time: %s  |  Best Lap: %s",
+                        formatLapTime(playerTotal).c_str(),
+                        formatLapTime(cars[selectedDriver].timing.bestLap).c_str());
+        }
+        ImGui::Spacing();
+
+        float tableH = std::min(320.0f, std::max(160.0f, size.y - 260.0f));
+        if (ImGui::BeginTable("ResultsTable", 5,
+                              ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                              ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
+                              ImVec2(0.0f, tableH))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Pos", ImGuiTableColumnFlags_WidthFixed, 34.0f);
+            ImGui::TableSetupColumn("Driver", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+            ImGui::TableSetupColumn("Team", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("Time / Gap", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+            ImGui::TableSetupColumn("Best Lap", ImGuiTableColumnFlags_WidthFixed, 76.0f);
+            ImGui::TableHeadersRow();
+            for (int r = 0; r < CAR_COUNT; ++r) {
+                int idx = order[r];
+                const auto& d = CAR_SETUPS[idx];
+                const auto& t = TEAMS[d.teamIndex];
+                ImGui::TableNextRow();
+                if (idx == selectedDriver) {
+                    ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(53, 89, 128, 120));
+                }
+                ImGui::TableNextColumn();
+                ImGui::Text("P%d", r + 1);
+                ImGui::TableNextColumn();
+                ImGui::TextColored(ImVec4(t.uiColor.r, t.uiColor.g, t.uiColor.b, 1.0f),
+                                   "#%d %s", d.driverNumber, d.driverName);
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("%s", t.name);
+                ImGui::TableNextColumn();
+                if (std::isfinite(finishTimes[idx])) {
+                    double eff = finishTimes[idx] + cars[idx].rules.penaltyPending;
+                    if (r == 0) ImGui::TextUnformatted(formatLapTime(eff).c_str());
+                    else if (cars[idx].timing.completedLaps < cars[order[0]].timing.completedLaps) {
+                        int down = cars[order[0]].timing.completedLaps - cars[idx].timing.completedLaps;
+                        ImGui::Text("+%d Lap%s", down, down == 1 ? "" : "s");
+                    } else {
+                        ImGui::Text("+%.3fs", std::max(0.0, eff - winnerEffective));
+                    }
+                } else {
+                    ImGui::TextDisabled("Running");
+                }
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(formatLapTime(cars[idx].timing.bestLap).c_str());
+            }
+            ImGui::EndTable();
+        }
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.10f, 0.09f, 1.0f));
+        if (ImGui::Button("Restart Grand Prix", ImVec2(260.0f, 34.0f))) startSession(false);
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (ImGui::Button("Race Setup Menu", ImVec2(-1.0f, 34.0f))) enterMenu();
+        ImGui::End();
+        return;
+    }
+
+    // Grid start gantry + launch telemetry, or compact in-race lap/position pill
+    bool showStartGantry = phase == SessionPhase::Grid || clutchHeld || (phase == SessionPhase::Racing && raceTime < 2.8);
+    ImGui::SetNextWindowPos(ImVec2(size.x * 0.5f, 14.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.92f);
+    ImGui::SetNextWindowSize(ImVec2(showStartGantry ? std::min(380.0f, size.x - 16.0f) : 0.0f, 0.0f));
+    ImGui::Begin("##GrandPrixHUD", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing);
+
+    if (showStartGantry) {
+        ImVec2 pos = ImGui::GetCursorScreenPos();
+        auto* draw = ImGui::GetWindowDrawList();
+        float gantryW = 356.0f, gantryH = 74.0f;
+        draw->AddRectFilled(pos, ImVec2(pos.x + gantryW, pos.y + gantryH), IM_COL32(16, 18, 22, 240), 8.0f);
+        draw->AddRect(pos, ImVec2(pos.x + gantryW, pos.y + gantryH), IM_COL32(70, 76, 86, 200), 8.0f, 0, 1.5f);
+        for (int i = 0; i < 5; ++i) {
+            float cx = pos.x + 42.0f + i * 68.0f;
+            draw->AddRectFilled(ImVec2(cx - 21.0f, pos.y + 6.0f), ImVec2(cx + 21.0f, pos.y + gantryH - 6.0f),
+                                IM_COL32(28, 30, 36, 255), 5.0f);
+            bool lit = phase == SessionPhase::Grid && litStartLights >= i + 1;
+            for (float cy : {pos.y + 23.0f, pos.y + 51.0f}) {
+                if (lit) {
+                    draw->AddCircleFilled(ImVec2(cx, cy), 16.0f, IM_COL32(255, 40, 25, 65), 24);
+                    draw->AddCircleFilled(ImVec2(cx, cy), 11.5f, IM_COL32(255, 36, 28, 255), 24);
+                    draw->AddCircleFilled(ImVec2(cx - 2.5f, cy - 2.5f), 4.0f, IM_COL32(255, 195, 180, 220), 16);
+                } else {
+                    draw->AddCircleFilled(ImVec2(cx, cy), 11.5f, IM_COL32(52, 34, 34, 255), 24);
+                }
+            }
+        }
+        ImGui::Dummy(ImVec2(gantryW, gantryH + 4.0f));
+
+        if (phase == SessionPhase::Grid || clutchHeld) {
+            // 15-LED F1 steering-wheel rev strip + optimal launch window bar
+            ImVec2 barPos = ImGui::GetCursorScreenPos();
+            float barW = gantryW;
+            const int ledCount = 15;
+            float ledGap = 4.0f;
+            float ledW = (barW - ledGap * (ledCount - 1)) / ledCount;
+            for (int k = 0; k < ledCount; ++k) {
+                float frac = static_cast<float>(k + 1) / ledCount;
+                bool on = gridRevs >= frac - 0.04f;
+                ImU32 col = k < 5  ? (on ? IM_COL32(42, 232, 92, 255)  : IM_COL32(26, 48, 32, 255))
+                          : k < 10 ? (on ? IM_COL32(246, 56, 42, 255)  : IM_COL32(54, 28, 28, 255))
+                                   : (on ? IM_COL32(58, 152, 255, 255) : IM_COL32(26, 38, 56, 255));
+                float x0 = barPos.x + k * (ledW + ledGap);
+                draw->AddRectFilled(ImVec2(x0, barPos.y), ImVec2(x0 + ledW, barPos.y + 10.0f), col, 2.0f);
+            }
+            // Optimal RPM window indicator strip underneath LEDs
+            float trackY = barPos.y + 15.0f;
+            draw->AddRectFilled(ImVec2(barPos.x, trackY), ImVec2(barPos.x + barW, trackY + 12.0f),
+                                IM_COL32(26, 30, 36, 255), 3.0f);
+            float optX0 = barPos.x + barW * LAUNCH_OPT_MIN;
+            float optX1 = barPos.x + barW * LAUNCH_OPT_MAX;
+            draw->AddRectFilled(ImVec2(optX0, trackY), ImVec2(optX1, trackY + 12.0f),
+                                IM_COL32(36, 175, 86, 150), 2.0f);
+            draw->AddRect(ImVec2(optX0, trackY), ImVec2(optX1, trackY + 12.0f),
+                          IM_COL32(72, 245, 130, 230), 2.0f, 0, 1.5f);
+            float needleX = barPos.x + barW * glm::clamp(gridRevs, 0.0f, 1.0f);
+            bool inWindow = gridRevs >= LAUNCH_OPT_MIN && gridRevs <= LAUNCH_OPT_MAX;
+            draw->AddRectFilled(ImVec2(needleX - 2.5f, trackY - 2.0f), ImVec2(needleX + 2.5f, trackY + 14.0f),
+                                inWindow ? IM_COL32(120, 255, 155, 255) : IM_COL32(255, 255, 255, 255), 1.5f);
+            ImGui::Dummy(ImVec2(barW, 32.0f));
+
+            float rpm = 3800.0f + 8200.0f * gridRevs;
+            ImVec4 rpmCol = inWindow ? ImVec4(0.32f, 0.96f, 0.54f, 1.0f)
+                          : (gridRevs > LAUNCH_OPT_MAX ? ImVec4(1.0f, 0.36f, 0.28f, 1.0f) : ImVec4(0.88f, 0.92f, 0.96f, 1.0f));
+            const char* gearText = pressedKeys[GLFW_KEY_LEFT_CONTROL] ? "1ST (CLUTCH)" : "NEUTRAL";
+            ImGui::TextColored(rpmCol, "%s   %.0f RPM", gearText, rpm);
+            ImGui::SameLine();
+            ImGui::TextDisabled("  |  Optimal 9.4k-11.0k");
+
+            if (phase == SessionPhase::Grid) {
+                if (jumpStartPenalty) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.28f, 0.24f, 1.0f), "JUMP START DETECTED (+5s PENALTY)");
+                } else if (manualClutchMode) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f),
+                                       "Hold Left Ctrl (Clutch)  |  Feather W in GREEN zone");
+                } else {
+                    ImGui::TextUnformatted("Feather W into GREEN zone  |  Hold Left Ctrl for manual clutch");
+                }
+            } else {
+                ImGui::TextColored(ImVec4(0.30f, 1.0f, 0.50f, 1.0f), "LIGHTS OUT!  RELEASE LEFT CTRL TO LAUNCH!");
+            }
+        } else {
+            ImGui::TextColored(ImVec4(0.30f, 1.0f, 0.52f, 1.0f), "LIGHTS OUT AND AWAY WE GO!");
+            if (launchEvaluated && !launchVerdict.empty()) {
+                ImVec4 vCol = jumpStartPenalty ? ImVec4(1.0f, 0.28f, 0.24f, 1.0f)
+                            : launchQuality >= 1.08f ? ImVec4(0.32f, 0.96f, 0.54f, 1.0f)
+                            : ImVec4(1.0f, 0.72f, 0.24f, 1.0f);
+                if (std::isfinite(reactionTime) && reactionTime > 0.001) {
+                    ImGui::TextColored(vCol, "%s  |  Reaction %.2fs  |  %.0f RPM",
+                                       launchVerdict.c_str(), reactionTime, 3800.0f + 8200.0f * launchRevs);
+                } else {
+                    ImGui::TextColored(vCol, "%s  |  %.0f RPM",
+                                       launchVerdict.c_str(), 3800.0f + 8200.0f * launchRevs);
+                }
+            }
+        }
+    } else {
+        const auto order = raceOrder();
+        int pos = 1;
+        for (int i = 0; i < CAR_COUNT; ++i) {
+            if (order[i] == selectedDriver) { pos = i + 1; break; }
+        }
+        const auto& drv = CAR_SETUPS[selectedDriver];
+        const auto& team = TEAMS[drv.teamIndex];
+        int currentLap = std::clamp(cars[selectedDriver].timing.completedLaps + 1, 1, raceLaps);
+        ImGui::Text("P%d/%d", pos, CAR_COUNT);
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(team.uiColor.r, team.uiColor.g, team.uiColor.b, 1.0f),
+                           "|  #%d %s", drv.driverNumber, drv.driverCode);
+        ImGui::SameLine();
+        if (currentLap == raceLaps && raceLaps > 1) {
+            ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.25f, 1.0f), "|  FINAL LAP (%d / %d)", currentLap, raceLaps);
+        } else {
+            ImGui::Text("|  LAP %d / %d", currentLap, raceLaps);
+        }
+    }
+    ImGui::End();
 }
 
 int main(int argc, const char * argv[]) {
@@ -4632,7 +5471,7 @@ int main(int argc, const char * argv[]) {
         return EXIT_FAILURE;
     }
 
-    cursorDisabled = !showUI;
+    cursorDisabled = false;
     glfwSetInputMode(myWindow.getWindow(), GLFW_CURSOR, cursorDisabled ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
     ignoreMouseUntil = glfwGetTime() + 0.5;
 
@@ -4656,13 +5495,7 @@ int main(int argc, const char * argv[]) {
         accumulator += deltaTime;
 
         while (accumulator >= FIXED_DT) {
-            snapshotCars();
-            updateTrackWetness(FIXED_DT);
-            if (driveMode) updateManualCar(cars[focusedCar], FIXED_DT);
-            updateCars(FIXED_DT);
-            updateRaceTiming(FIXED_DT);
-            updateRaceRules(FIXED_DT);
-            processMovement(FIXED_DT);
+            sessionTick();
             accumulator -= FIXED_DT;
         }
 
@@ -4678,10 +5511,15 @@ int main(int argc, const char * argv[]) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        if (showUI) renderUI();
-        renderLiveTiming();
-        radioChannel.update(deltaTime, !audioMix.muted && audioMix.master > 0);
-        renderRadioBanner();
+        if (phase == SessionPhase::Racing || phase == SessionPhase::Practice) {
+            if (showUI) renderUI();
+            renderLiveTiming();
+        }
+        if (phase == SessionPhase::Grid || phase == SessionPhase::Racing || phase == SessionPhase::Practice) {
+            radioChannel.update(deltaTime, !audioMix.muted && audioMix.master > 0);
+            renderRadioBanner();
+        }
+        renderGrandPrix();
         ImGui::Render();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, fbWidth, fbHeight);

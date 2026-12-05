@@ -37,6 +37,8 @@ CURB_WIDTH = 1.5
 BARRIER_OFFSET = 10.0
 WALL_HEIGHT = 1.4
 
+CAR_BODY_NAMES = ["car_body"] + [f"car_body_{i}" for i in range(2, 21)]
+
 # key: (diffuse png, specular png, Kd, Ks, Ns)
 MATERIALS = {
     "gravel": ("gravel.png", "asphalt_specular.png", (.85,.79,.68), (.16,.16,.16), 8),
@@ -48,16 +50,17 @@ MATERIALS = {
     "start_bridge": ("concrete.png", "concrete.png", (0.55, 0.57, 0.60), (0.35, 0.35, 0.35), 64),
     "light_poles": ("concrete.png", "concrete.png", (0.50, 0.52, 0.55), (0.40, 0.40, 0.40), 64),
     "ground": ("grass.png", "grass.png", (0.55, 0.55, 0.55), (0.02, 0.02, 0.02), 8),
-    "car_body": ("car_body.png", "car_body_specular.png", (0.92, 0.92, 0.92), (0.90, 0.90, 0.90), 128),
-    "car_body_2": ("car_body_2.png", "car_body_specular.png", (0.92, 0.92, 0.92), (0.90, 0.90, 0.90), 128),
-    "car_body_3": ("car_body_3.png", "car_body_specular.png", (0.92, 0.92, 0.92), (0.90, 0.90, 0.90), 128),
+    **{
+        name: (f"{name}.png", "car_body_specular.png", (0.92, 0.92, 0.92), (0.90, 0.90, 0.90), 128)
+        for name in CAR_BODY_NAMES
+    },
     "wheels": ("wheel_tire.png", "wheel_tire_specular.png", (0.85, 0.85, 0.85), (0.35, 0.35, 0.35), 48),
     "pine_forest": ("pine_forest.png", "pine_forest_specular.png", (0.25, 0.45, 0.20), (0.02, 0.02, 0.02), 8),
 }
 
 EXPORTS = [
     "track", "curbs", "barriers", "pit_building", "grandstand", "start_bridge",
-    "light_poles", "gravel", "ground", "car_body", "car_body_2", "car_body_3",
+    "light_poles", "gravel", "ground", *CAR_BODY_NAMES,
     "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr",
     "pine_forest",
 ]
@@ -129,8 +132,8 @@ def _load_font(size):
 
 
 def gen_car_and_wheel_textures():
-    """Generate 3 distinct F1 car liveries (car_body.png, car_body_2.png, car_body_3.png)
-    + car_body_specular.png + wheel_tire.png & wheel_tire_specular.png."""
+    """Generate 20 per-driver 2026 F1 car liveries (car_body.png .. car_body_20.png)
+    across 10 teams + car_body_specular.png + wheel_tire.png & wheel_tire_specular.png."""
     W = H = TEX_SIZE
 
     def v_rect(u0, u1, v0, v1):
@@ -140,56 +143,107 @@ def gen_car_and_wheel_textures():
         y1 = int(round((1.0 - v0) * H))
         return [x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)]
 
+    team_palettes = {
+        "ferrari": {
+            "body_main": (205, 16, 26), "body_dark": (145, 10, 18),
+            "stripe_1": (248, 248, 250), "stripe_2": (250, 210, 15),
+            "wing_main": (25, 26, 30), "wing_flap": (215, 20, 30), "wing_tip": (245, 245, 248),
+            "wing_text": "FERRARI", "text_color": (255, 255, 255),
+        },
+        "mclaren": {
+            "body_main": (255, 124, 10), "body_dark": (28, 32, 38),
+            "stripe_1": (0, 195, 235), "stripe_2": (248, 248, 250),
+            "wing_main": (24, 28, 34), "wing_flap": (255, 124, 10), "wing_tip": (0, 195, 235),
+            "wing_text": "MCLAREN", "text_color": (255, 255, 255),
+        },
+        "redbull": {
+            "body_main": (18, 28, 64), "body_dark": (12, 18, 42),
+            "stripe_1": (230, 18, 36), "stripe_2": (255, 208, 0),
+            "wing_main": (16, 24, 52), "wing_flap": (225, 18, 36), "wing_tip": (255, 208, 0),
+            "wing_text": "RED BULL", "text_color": (255, 255, 255),
+        },
+        "mercedes": {
+            "body_main": (172, 180, 188), "body_dark": (24, 28, 32),
+            "stripe_1": (0, 210, 190), "stripe_2": (235, 240, 245),
+            "wing_main": (22, 26, 30), "wing_flap": (0, 210, 190), "wing_tip": (185, 192, 200),
+            "wing_text": "PETRONAS", "text_color": (18, 22, 28),
+        },
+        "aston": {
+            "body_main": (10, 108, 82), "body_dark": (6, 62, 48),
+            "stripe_1": (196, 236, 32), "stripe_2": (244, 248, 246),
+            "wing_main": (12, 54, 44), "wing_flap": (10, 108, 82), "wing_tip": (196, 236, 32),
+            "wing_text": "ARAMCO", "text_color": (255, 255, 255),
+        },
+        "williams": {
+            "body_main": (14, 66, 178), "body_dark": (10, 28, 82),
+            "stripe_1": (0, 188, 245), "stripe_2": (245, 165, 20),
+            "wing_main": (12, 34, 96), "wing_flap": (0, 188, 245), "wing_tip": (245, 248, 252),
+            "wing_text": "WILLIAMS", "text_color": (255, 255, 255),
+        },
+        "alpine": {
+            "body_main": (22, 118, 218), "body_dark": (18, 34, 62),
+            "stripe_1": (242, 92, 168), "stripe_2": (248, 248, 252),
+            "wing_main": (22, 28, 38), "wing_flap": (242, 92, 168), "wing_tip": (22, 118, 218),
+            "wing_text": "ALPINE", "text_color": (255, 255, 255),
+        },
+        "racingbulls": {
+            "body_main": (34, 84, 226), "body_dark": (20, 26, 44),
+            "stripe_1": (248, 248, 252), "stripe_2": (228, 30, 48),
+            "wing_main": (24, 30, 46), "wing_flap": (248, 248, 252), "wing_tip": (228, 30, 48),
+            "wing_text": "VCARB", "text_color": (255, 255, 255),
+        },
+        "haas": {
+            "body_main": (226, 228, 232), "body_dark": (24, 26, 30),
+            "stripe_1": (218, 24, 36), "stripe_2": (30, 32, 36),
+            "wing_main": (24, 26, 30), "wing_flap": (218, 24, 36), "wing_tip": (235, 238, 242),
+            "wing_text": "HAAS F1", "text_color": (18, 20, 24),
+        },
+        "audi": {
+            "body_main": (184, 188, 194), "body_dark": (22, 24, 28),
+            "stripe_1": (235, 38, 28), "stripe_2": (30, 32, 36),
+            "wing_main": (22, 24, 28), "wing_flap": (235, 38, 28), "wing_tip": (196, 200, 206),
+            "wing_text": "AUDI F1", "text_color": (18, 20, 24),
+        },
+    }
+
+    # 2026 F1 10-team / 20-driver grid (excluding Cadillac):
+    # (team_key, driver_number, sidepod_label, helmet_rgb)
+    driver_specs = [
+        ("ferrari",     "16", "LECLERC #16 • FERRARI",     (230, 26, 32)),
+        ("ferrari",     "44", "HAMILTON #44 • FERRARI",    (248, 224, 24)),
+        ("mclaren",      "1", "NORRIS #1 • MCLAREN",       (165, 245, 24)),
+        ("mclaren",     "81", "PIASTRI #81 • MCLAREN",     (255, 130, 20)),
+        ("redbull",      "3", "VERSTAPPEN #3 • RED BULL",  (255, 118, 12)),
+        ("redbull",      "6", "HADJAR #6 • RED BULL",      (38, 118, 240)),
+        ("mercedes",    "63", "RUSSELL #63 • MERCEDES",    (32, 120, 235)),
+        ("mercedes",    "12", "ANTONELLI #12 • MERCEDES",  (0, 210, 190)),
+        ("aston",       "14", "ALONSO #14 • ASTON MARTIN", (36, 168, 240)),
+        ("aston",       "18", "STROLL #18 • ASTON MARTIN", (16, 136, 94)),
+        ("williams",    "55", "SAINZ #55 • WILLIAMS",      (220, 32, 36)),
+        ("williams",    "23", "ALBON #23 • WILLIAMS",      (24, 92, 225)),
+        ("alpine",      "10", "GASLY #10 • ALPINE",        (242, 92, 168)),
+        ("alpine",      "43", "COLAPINTO #43 • ALPINE",    (90, 185, 248)),
+        ("racingbulls", "30", "LAWSON #30 • RACING BULLS", (240, 60, 120)),
+        ("racingbulls", "41", "LINDBLAD #41 • RACING BULLS", (245, 245, 250)),
+        ("haas",        "87", "BEARMAN #87 • HAAS F1",     (225, 32, 42)),
+        ("haas",        "31", "OCON #31 • HAAS F1",        (240, 52, 46)),
+        ("audi",        "27", "HULKENBERG #27 • AUDI F1",  (235, 38, 28)),
+        ("audi",         "5", "BORTOLETO #5 • AUDI F1",    (38, 188, 68)),
+    ]
+
     liveries = [
-        # Livery 1: Scuderia Rosso Corsa (Ferrari Red + White/Yellow wings & #16)
         {
-            "file": "car_body.png",
-            "body_main": (205, 16, 26),
-            "body_dark": (145, 10, 18),
-            "stripe_1": (248, 248, 250),
-            "stripe_2": (250, 210, 15),
-            "wing_main": (25, 26, 30),
-            "wing_flap": (215, 20, 30),
-            "wing_tip": (245, 245, 248),
-            "helmet": (235, 30, 35),
-            "number": "16",
-            "sponsor": "SCUDERIA • SHELL • PIRELLI",
-            "wing_text": "PIRELLI",
-        },
-        # Livery 2: Oracle Red Bull / UTCN Racing (Matte Navy + Red & Yellow sun & #1)
-        {
-            "file": "car_body_2.png",
-            "body_main": (18, 28, 64),
-            "body_dark": (12, 18, 42),
-            "stripe_1": (230, 18, 36),
-            "stripe_2": (255, 208, 0),
-            "wing_main": (16, 24, 52),
-            "wing_flap": (225, 18, 36),
-            "wing_tip": (255, 208, 0),
-            "helmet": (255, 205, 10),
-            "number": "1",
-            "sponsor": "RED BULL • UTCN • HONDA",
-            "wing_text": "RED BULL",
-        },
-        # Livery 3: McLaren Papaya & Cyan Racing (Papaya Orange + Anthracite + Cyan & #4)
-        {
-            "file": "car_body_3.png",
-            "body_main": (255, 124, 10),
-            "body_dark": (28, 32, 38),
-            "stripe_1": (0, 195, 235),
-            "stripe_2": (248, 248, 250),
-            "wing_main": (24, 28, 34),
-            "wing_flap": (255, 124, 10),
-            "wing_tip": (0, 195, 235),
-            "helmet": (125, 235, 20),
-            "number": "4",
-            "sponsor": "MCLAREN • LIDL • BREMBO",
-            "wing_text": "LIDL • F1",
-        },
+            **team_palettes[team_key],
+            "file": f"{CAR_BODY_NAMES[idx]}.png",
+            "number": number,
+            "sponsor": sponsor,
+            "helmet": helmet,
+        }
+        for idx, (team_key, number, sponsor, helmet) in enumerate(driver_specs)
     ]
 
     f_num = _load_font(44)
-    f_spon = _load_font(22)
+    f_spon = _load_font(20)
     f_wing = _load_font(30)
 
     for cfg in liveries:
@@ -210,9 +264,9 @@ def gen_car_and_wheel_textures():
 
         if HAS_PIL and f_num and f_spon:
             rx0, ry0, rx1, ry1 = v_rect(0.10, 0.24, 0.32, 0.53)
-            d.text((rx0 + 10, ry0 + 4), cfg["number"], font=f_num, fill=(18, 20, 24, 255))
-            sx0, sy0, sx1, sy1 = v_rect(0.30, 0.94, 0.46, 0.56)
-            d.text((sx0 + 6, sy0 + 10), cfg["sponsor"], font=f_spon, fill=(255, 255, 255, 255))
+            d.text(((rx0 + rx1) / 2, (ry0 + ry1) / 2), cfg["number"], font=f_num, anchor="mm", fill=(18, 20, 24, 255))
+            sx0, sy0, sx1, sy1 = v_rect(0.28, 0.96, 0.46, 0.56)
+            d.text((sx0 + 6, (sy0 + sy1) / 2), cfg["sponsor"], font=f_spon, anchor="lm", fill=cfg["text_color"] + (255,))
 
         # Zone 3 (v in [0.58, 0.78]): Front & Rear Wings, Endplates & Shark Fin
         d.rectangle(v_rect(0.0, 1.0, 0.58, 0.78), fill=cfg["wing_main"] + (255,))
@@ -221,7 +275,7 @@ def gen_car_and_wheel_textures():
         d.rectangle(v_rect(0.82, 1.0, 0.58, 0.78), fill=cfg["wing_tip"] + (255,))
         if HAS_PIL and f_wing:
             wx0, wy0, wx1, wy1 = v_rect(0.26, 0.78, 0.64, 0.75)
-            d.text((wx0 + 20, wy0 + 8), cfg["wing_text"], font=f_wing, fill=(255, 255, 255, 255))
+            d.text(((wx0 + wx1) / 2, (wy0 + wy1) / 2), cfg["wing_text"], font=f_wing, anchor="mm", fill=(255, 255, 255, 255))
 
         # Zone 4 (v in [0.78, 1.00]): Helmet (u in [0.00, 0.46]), Visor/Cockpit (u in [0.46, 0.86]), Rain Light (u in [0.88, 1.00])
         d.rectangle(v_rect(0.00, 0.46, 0.78, 1.00), fill=cfg["helmet"] + (255,))
@@ -597,7 +651,7 @@ def monza_waypoints():
 
 
 WAYPOINTS = monza_waypoints()
-PIT_STATIONS = [-42, -14, 14, 42]
+PIT_STATIONS = [-63 + i * 14 for i in range(10)]
 
 
 def build_nodes(step=4.0, per_segment=16):
@@ -1306,7 +1360,7 @@ def add_lights(heads):
 def verify():
     textures = [
         "asphalt.png", "asphalt_specular.png", "curb.png", "concrete.png", "grass.png",
-        "car_body.png", "car_body_2.png", "car_body_3.png", "car_body_specular.png",
+        *[f"{name}.png" for name in CAR_BODY_NAMES], "car_body_specular.png",
         "wheel_tire.png", "wheel_tire_specular.png",
         "pine_forest.png", "pine_forest_specular.png",
     ]
@@ -1380,9 +1434,8 @@ def main():
     objs["start_bridge"], bridge_overhead_box, bridge_pillar_boxes = build_start_bridge()
     objs["light_poles"], heads = build_light_poles(nodes)
     objs["ground"] = build_ground()
-    objs["car_body"] = build_car_body("car_body", "car_body")
-    objs["car_body_2"] = build_car_body("car_body_2", "car_body_2")
-    objs["car_body_3"] = build_car_body("car_body_3", "car_body_3")
+    for body_name in CAR_BODY_NAMES:
+        objs[body_name] = build_car_body(body_name, body_name)
     for name in WHEEL_POSITIONS:
         objs[name] = build_wheel(name)
     objs["pine_forest"], pine_box = build_pine_forest(nodes)
@@ -1391,7 +1444,7 @@ def main():
         mat_key = "wheels" if name.startswith("wheel_") else name
         export_obj(objs[name], OUT / f"{name}.obj")
         finalize_mtl(OUT / f"{name}.obj", mat_key)
-    for body_name in ("car_body", "car_body_2", "car_body_3"):
+    for body_name in CAR_BODY_NAMES:
         for part in (build_drs_flap(body_name), build_helmet(body_name)):
             path = OUT / f"{part.name}.obj"
             export_obj(part, path)
