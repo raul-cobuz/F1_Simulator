@@ -1,0 +1,18 @@
+#pragma once
+
+namespace RaceAudio {
+struct Mix {
+    bool muted = false;
+    float master = 0.75f, engine = 0.85f, environment = 0.7f, effects = 0.8f;
+};
+struct Frame {
+    float speed = 0, throttle = 0, slip = 0, water = 0, pass = 0, gun = 0;
+    float proximity = 1, doppler = 1;
+    int driver = -1;
+    unsigned radioTone = 0;
+    Mix mix;
+};
+bool start();
+void submit(const Frame&);
+void stop();
+}

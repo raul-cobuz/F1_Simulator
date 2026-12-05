@@ -868,10 +868,8 @@ def build_car_body(name="car_body", material_key="car_body"):
     add_box(verts, faces, (-0.06, 0.0, 0.56), (0.78, 0.44, 0.06), uvs=uvs, uv_rect=UV_VISOR)
     for side in (-1, 1):
         add_box(verts, faces, (-0.08, side * 0.27, 0.64), (0.82, 0.08, 0.12), uvs=uvs, uv_rect=UV_CARBON)
-    # Driver shoulders + Helmet shell + Dark Visor
+    # Driver shoulders (helmet and visor are a separate renderable part)
     add_box(verts, faces, (-0.08, 0.0, 0.63), (0.28, 0.36, 0.10), uvs=uvs, uv_rect=UV_HELMET)
-    add_loft_x(verts, faces, uvs, -0.22, 0.0, 0.74, 0.24, 0.20, 0.04, 0.0, 0.74, 0.22, 0.18, UV_HELMET)
-    add_box(verts, faces, (0.02, 0.0, 0.75), (0.12, 0.23, 0.08), uvs=uvs, uv_rect=UV_VISOR)
     # Halo: central front pillar + curved side protection hoops
     add_loft_x(verts, faces, uvs, 0.26, 0.0, 0.83, 0.07, 0.06, 0.40, 0.0, 0.62, 0.06, 0.06, UV_CARBON)
     for side in (-1, 1):
@@ -901,7 +899,6 @@ def build_car_body(name="car_body", material_key="car_body"):
         add_box(verts, faces, (-2.22, side * 0.56, 0.78), (0.54, 0.04, 0.62), uvs=uvs, uv_rect=UV_WINGS)
     add_box(verts, faces, (-2.18, 0.0, 0.57), (0.28, 1.06, 0.04), uvs=uvs, uv_rect=UV_WINGS)
     add_box(verts, faces, (-2.22, 0.0, 0.90), (0.38, 1.10, 0.05), uvs=uvs, uv_rect=UV_WINGS)
-    add_box(verts, faces, (-2.32, 0.0, 1.02), (0.26, 1.10, 0.05), uvs=uvs, uv_rect=UV_WING_TIP)
     add_box(verts, faces, (-2.24, 0.0, 0.98), (0.22, 0.07, 0.12), uvs=uvs, uv_rect=UV_CARBON)
 
     # 9. Rear Crash Structure & Pulsing Red Rain / ERS Light (mapped to UV_RAIN_LED: u,v in [0.91, 0.97])
@@ -909,6 +906,26 @@ def build_car_body(name="car_body", material_key="car_body"):
     add_box(verts, faces, (-2.41, 0.0, 0.37), (0.06, 0.11, 0.16), uvs=uvs, uv_rect=UV_RAIN_LED)
 
     ob = new_object(name, verts, faces, material_key)
+    explicit_uv(ob, uvs)
+    return ob
+
+
+def build_helmet(body_name):
+    verts, faces, uvs = [], [], []
+    UV_HELMET = (0.05, 0.42, 0.80, 0.96)
+    UV_VISOR = (0.50, 0.82, 0.80, 0.96)
+    add_loft_x(verts, faces, uvs, -0.22, 0.0, 0.74, 0.24, 0.20, 0.04, 0.0, 0.74, 0.22, 0.18, UV_HELMET)
+    add_box(verts, faces, (0.02, 0.0, 0.75), (0.12, 0.23, 0.08), uvs=uvs, uv_rect=UV_VISOR)
+    ob = new_object(f"{body_name}_helmet", verts, faces, body_name)
+    explicit_uv(ob, uvs)
+    return ob
+
+
+def build_drs_flap(body_name):
+    verts, faces, uvs = [], [], []
+    add_box(verts, faces, (-2.32, 0.0, 1.02), (0.26, 1.10, 0.05),
+            uvs=uvs, uv_rect=(0.02, 0.16, 0.60, 0.76))
+    ob = new_object(f"{body_name}_drs", verts, faces, body_name)
     explicit_uv(ob, uvs)
     return ob
 
@@ -1238,6 +1255,13 @@ def main():
         mat_key = "wheels" if name.startswith("wheel_") else name
         export_obj(objs[name], OUT / f"{name}.obj")
         finalize_mtl(OUT / f"{name}.obj", mat_key)
+    for body_name in ("car_body", "car_body_2", "car_body_3"):
+        for part in (build_drs_flap(body_name), build_helmet(body_name)):
+            path = OUT / f"{part.name}.obj"
+            export_obj(part, path)
+            finalize_mtl(path, body_name)
+            if HAS_BPY:
+                part.parent = objs[body_name]
     strip_mtl_paths()
 
     if HAS_BPY:
@@ -1253,6 +1277,11 @@ def main():
             "width": TRACK_HALF * 2,
             "length": round(total, 3),
             "start_line_gl": to_gl((0, -40, 0)),
+            "drs_zone_gl": {
+                "detection": to_gl((-120, -40, 0)),
+                "start": to_gl((-82, -40, 0)),
+                "end": to_gl((105, -40, 0)),
+            },
         },
         "car_start_gl": to_gl((0, -40, 0)),
         "car_forward_gl": [1.0, 0.0, 0.0],

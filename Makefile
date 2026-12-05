@@ -1,6 +1,6 @@
 CXX      := g++
 CXXFLAGS := -std=c++17 -O2 -Ithird_party/imgui
-LDFLAGS  := -lGLEW -lglfw -lGL -lm -pthread -ldl
+LDFLAGS  := -lGLEW -lglfw -lGL -lpthread -lm -ldl
 
 APP_SRCS   := $(wildcard *.cpp)
 IMGUI_SRCS := $(wildcard third_party/imgui/*.cpp)
@@ -25,3 +25,7 @@ run: $(TARGET)
 
 clean:
 	rm -rf $(OBJ_DIR) $(TARGET) *.o third_party/imgui/*.o
+
+$(OBJ_DIR)/main.o: WeatherDirector.hpp TeamRadio.hpp RaceAudio.hpp
+$(OBJ_DIR)/TeamRadio.o: TeamRadio.hpp
+$(OBJ_DIR)/RaceAudio.o: RaceAudio.hpp third_party/miniaudio.h

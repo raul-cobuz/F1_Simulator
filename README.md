@@ -9,7 +9,7 @@ Simulator 3D interactiv de Formula 1 pe timp de noapte, dezvoltat în **C++17** 
   - **4 monoposturi F1 detaliate** (aripă față cu *endplates*, nas conic, *Halo*, cască pilot, *sidepods*, *airbox* cu *T-Cam*, *shark fin*, difuzor spate, eleron DRS și lumină de ploaie/ERS pulsatorie) cu **3 livery-uri distincte** și roți independente (`wheel_fl/fr/rl/rr`).
   - Tribună principală cu spectatori animați (`crowd.obj`), clădirea boxelor, turn de control, `6` stâlpi de nocturnă, `45` panouri publicitare cu branduri reale (inclusiv **UTCN** și **LIDL**) și `204` pini randați prin GPU instancing.
 - **Moduri de simulare și cameră**:
-  - **Free Cam**, **Chase Camera** (`V`), **Drive Mode** (`C`) cu fizică de accelerație/frânare/drift la `120 Hz` și **Presentation Tour** (`P`).
+  - **Free Cam**, **Chase**, **Cockpit** și **T-Cam** (`V`), **Drive Mode** (`C`) cu fizică de accelerație/frânare/drift la `120 Hz` și **Presentation Tour** (`P`).
   - **Adversari AI**: viteză competitivă (`88–94%` din viteza maximă a jucătorului), anticiparea virajelor prin *lookahead* multi-punct, aspirație (*slipstream*), depășiri pe culoare libere și slider live **AI Pace** (`0.75x–1.30x`).
   - **Sistem Pit Stop**: oprirea în Pit Box-ul din fața boxelor (`< 7.5 m/s` sau `E`/`G`) activează ridicarea pe cricuri, animația celor 4 mecanici, montarea unui set nou de pneuri și resetarea uzurii. Pe uscat, **Soft** oferă cel mai bun ritm, **Medium** echilibrează ritmul și durata de viață, iar **Hard** rezistă cel mai mult. **Inter** oferă cea mai bună aderență între 10% și 60% umezeală, iar **Wet** peste 60%.
 - **Grafică și efecte în timp real**:
@@ -48,11 +48,20 @@ make clean
 |---|---|
 | `W` `A` `S` `D` + `Mouse` | Mișcare și orientare în Free Cam (`Shift` = viteză 3x) |
 | `C` | Intră / ieși din **Drive Mode** (`W`/`S` accelerație/frână/marșarier, `A`/`D` direcție, `Shift` frână de mână) |
-| `V` / `P` | Comută **Chase Camera** / **Presentation Tour** |
+| `←` / `→` | Ține apăsat pentru privire laterală în Cockpit sau T-Cam |
+| `V` / `P` | `V` parcurge **Chase → Cockpit → T-Cam → Free**. În Drive ciclul revine la Chase. `P` comută Presentation Tour |
 | `B` / `R` | Schimbă monopostul focalizat / resetează mașina pe pistă |
 | `E` / `G` | Declanșează **Pit Stop** în zona boxelor / trimite mașina direct în Pit Box |
 | `Space` | Pauză / reluare mașini |
-| `H` / `Tab` | Afișează / ascunde panoul ImGui / capturează-eliberează cursorul |
+| `H` / `Tab` | Afișează / ascunde panoul de control ImGui / capturează-eliberează cursorul |
+| `U` / `Y` | Selectează următorul compus / confirmă sau anulează **Box This Lap**. Selectorul **Next Pit Tyre Compound** permite alegerea directă, inclusiv a compusului curent |
+| `N` | Oprește sau repornește sunetul |
+| `I` | Cere pe Team Radio delta, ecartul față de lider și prognoza pe termen scurt |
+| `J` | Afișează / ascunde **Live Timing / Leaderboard** în Drive Mode și Chase Camera |
+| `Q` | Deschide / închide DRS în Drive Mode când este disponibil |
+| `Left Alt` | Ține apăsat cu accelerația pentru ERS Boost în Drive Mode. Frânarea cu `S` reîncarcă bateria |
+| `M` | Activează / dezactivează limitatorul de **80 km/h** în Pit Lane în Drive Mode |
+| **Driving assists** (ImGui) | ABS, Traction Control (**Off / Medium / Full**) și Dynamic Racing Line în Drive Mode |
 | `1` `2` `3` `4` | Mod randare: `Solid`, `Wireframe`, `Point`, `Flat/Smooth shading` |
 | `K` / `L` | Comută reflectoarele (`Floodlights`) / farul spot al mașinii |
 | `F` / `-` / `=` | Comută ceața / ajustează densitatea ceții |
@@ -60,5 +69,13 @@ make clean
 | `T` | Schimbă ora cerului (noapte, răsărit, zi, apus) |
 | `Z` / `X` | Scalează monopostul focalizat (`0.5x – 2.0x`) |
 | `Esc` | Închide aplicația |
+
+Zona DRS de pe linia dreaptă principală traversează Start/Finish și se configurează în `track.drs_zone_gl` din `scene_coords.json`. Eligibilitatea se verifică la linia de detecție și la activare cu un interval sub 1 s și umiditate sub 10%. Frânarea, ieșirea din zonă și steagul galben închid DRS. Depășirea sub galben și viteza peste limită în Pit Lane adaugă câte 5 s. Penalizările se execută înaintea schimbului de pneuri, când ajungi în boxă prin Pit Lane.
+
+În **Weather Director / Forecast** poți regla viteza vremii dinamice sau alege o stare prin **Manual Override**. Prognoza acoperă următoarele trei minute de cursă, în intervale de 30 de secunde. Spray-ul și aderența urmăresc apa rămasă pe pistă în timpul uscării.
+
+În **Team Radio** găsești ultimele opt transmisii și opțiunile audio. Motorul, pneurile, ploaia, pistolul pneumatic și tonurile radio sunt sintetizate în timp real prin miniaudio 0.11.23. În **Audio** poți regla volumul general și nivelurile motorului, mediului și efectelor. Vocea opțională pe Linux folosește `espeak-ng` sau `spd-say`. Bannerul și istoricul funcționează și în modul silențios.
+
+Panoul **Tire telemetry** arată temperatura suprafeței și a miezului pentru fiecare roată, contactul cu pista și starea pneului. În **Dynamic Racing Line**, verde înseamnă accelerație, galben ridicarea accelerației, iar roșu frânare. Recomandarea ține cont de viteza și aderența curente.
 
 Pentru detalii tehnice complete (arhitectură, algoritmi, structuri de date și model grafic), consultați [DOCUMENTATIE_SPG.md](DOCUMENTATIE_SPG.md).
