@@ -66,8 +66,8 @@ const float AI_ACCEL = 16.5f;
 const float AI_BRAKE = 28.0f;
 const float FIXED_DT = 1.0f / 120.0f;
 
-const glm::vec3 SCENE_MIN(-230.0f, 0.0f, -150.0f);
-const glm::vec3 SCENE_MAX(240.0f, 120.0f, 90.0f);
+glm::vec3 sceneMin(-230.0f, 0.0f, -150.0f);
+glm::vec3 sceneMax(240.0f, 120.0f, 90.0f);
 
 struct Aabb {
     glm::vec3 min{0.0f};
@@ -158,7 +158,7 @@ GLint skyStarRotationLoc;
 GLint skyPollutionLoc;
 
 const int CAR_COUNT = 4;
-const glm::vec3 PIT_BOX_CENTER(18.0f, 0.0f, 53.5f);
+std::array<glm::vec3, CAR_COUNT> pitStations{{{-42,0,55.5f},{-14,0,55.5f},{14,0,55.5f},{42,0,55.5f}}};
 const float PIT_STOP_DURATION = 2.8f;
 constexpr float PIT_SPEED_LIMIT = 80.0f / 3.6f;
 constexpr float DRS_WET_LIMIT = 0.10f;
@@ -189,11 +189,11 @@ struct TireCompoundInfo {
 };
 
 const std::array<TireCompoundInfo, 5> TIRE_COMPOUNDS{{
-    {"Soft (Red)",      {1.00f, 0.14f, 0.12f}, {1.10f, 0.98f, 0.56f, 0.27f, 0.13f},  6500.0f, {78,  96, 1.18f, 0.0f}},
-    {"Medium (Yellow)", {1.00f, 0.84f, 0.06f}, {1.00f, 0.92f, 0.53f, 0.25f, 0.12f}, 10000.0f, {84, 104, 1.03f, 0.0f}},
-    {"Hard (White)",    {0.94f, 0.96f, 1.00f}, {0.93f, 0.86f, 0.50f, 0.23f, 0.11f}, 15500.0f, {92, 116, 0.88f, 0.0f}},
-    {"Inter (Green)",   {0.12f, 0.90f, 0.34f}, {0.80f, 0.98f, 0.99f, 0.89f, 0.40f}, 10000.0f, {57,  79, 1.08f, 6.0f}},
-    {"Wet (Blue)",      {0.12f, 0.45f, 1.00f}, {0.65f, 0.73f, 0.82f, 0.89f, 0.86f}, 11000.0f, {45,  66, 1.12f, 8.5f}}
+    {"Soft (Red)",      {1.00f, 0.14f, 0.12f}, {1.10f, 0.98f, 0.56f, 0.27f, 0.13f}, 39000.0f, {78,  96, 1.18f, 0.0f}},
+    {"Medium (Yellow)", {1.00f, 0.84f, 0.06f}, {1.00f, 0.92f, 0.53f, 0.25f, 0.12f}, 60000.0f, {84, 104, 1.03f, 0.0f}},
+    {"Hard (White)",    {0.94f, 0.96f, 1.00f}, {0.93f, 0.86f, 0.50f, 0.23f, 0.11f}, 93000.0f, {92, 116, 0.88f, 0.0f}},
+    {"Inter (Green)",   {0.12f, 0.90f, 0.34f}, {0.80f, 0.98f, 0.99f, 0.89f, 0.40f}, 60000.0f, {57,  79, 1.08f, 6.0f}},
+    {"Wet (Blue)",      {0.12f, 0.45f, 1.00f}, {0.65f, 0.73f, 0.82f, 0.89f, 0.86f}, 66000.0f, {45,  66, 1.12f, 8.5f}}
 }};
 
 float surfaceGrip(const TireCompoundInfo& tire, float wetness) {
@@ -335,6 +335,7 @@ struct CarState {
     PitRoute pitRoute = PitRoute::Racing;
     glm::vec3 pitEntryPos{0.0f};
     float pitMergeDistance = 0.0f;
+    int pitStation = 0;
     bool pitStopActive = false;
     bool pitStopTireChanged = false;
     float pitStopTimer = 0.0f;
@@ -384,12 +385,14 @@ const std::array<CarSetup, CAR_COUNT> CAR_SETUPS{{
     {50.5f,  3.8f, -42.0f, {0.08f, 0.78f, 0.48f}, 0.55f, 1, 3}
 }};
 
+const std::array<glm::vec3, CAR_COUNT> crewColors{{{.9f,.09f,.07f},{.16f,.35f,1},{1,.48f,.05f},{.08f,.78f,.48f}}};
 SceneCoords coords;
 std::vector<std::unique_ptr<SceneAsset>> sceneAssets;
 std::array<std::unique_ptr<SceneAsset>, 3> carBodies, carHelmets;
 std::array<std::unique_ptr<SceneAsset>, 3> carDrsFlaps;
 std::array<std::unique_ptr<SceneAsset>, 4> carWheels;
 std::unique_ptr<SceneAsset> crowdAsset;
+std::vector<glm::mat4> cornerCrowds;
 std::unique_ptr<SceneAsset> billboardsAsset;
 std::unique_ptr<SceneAsset> treesAsset;
 std::unique_ptr<SceneAsset> containersAsset;
@@ -634,7 +637,7 @@ void exitDriveMode();
 void resetFocusedCar();
 void startPitStop(int carIndex, bool snapToBox);
 void resetPitState(int carIndex);
-bool isInsidePitBox(const glm::vec3& pos);
+bool isInsidePitBox(const glm::vec3& pos, int station);
 bool isInsidePitLane(const glm::vec3& pos);
 void snapChaseCamera();
 void cycleFollowView();
@@ -814,8 +817,8 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
             CarState& focus = cars[focusedCar];
             glm::vec3 pos(focus.pose[3]);
             if (!focus.pitStopActive) {
-                if (key == GLFW_KEY_G || isInsidePitLane(pos) || glm::distance(glm::vec2(pos.x, pos.z), glm::vec2(PIT_BOX_CENTER.x, PIT_BOX_CENTER.z)) < 26.0f) {
-                    startPitStop(focusedCar, !isInsidePitBox(pos));
+                if (key == GLFW_KEY_G || isInsidePitLane(pos) || glm::distance(glm::vec2(pos.x, pos.z), glm::vec2(pitStations[focusedCar].x, pitStations[focusedCar].z)) < 26.0f) {
+                    startPitStop(focusedCar, !isInsidePitBox(pos, focusedCar));
                 } else {
                     std::cout << "Drive into the Pit Box in front of the Pit Building (or press G to send car to Pit Box)" << std::endl;
                 }
@@ -902,6 +905,8 @@ void loadSceneCoords() {
             return glm::vec3(arr.at(0).get<float>(), arr.at(1).get<float>(), arr.at(2).get<float>());
         };
 
+        if (j.contains("pit_stations_gl") && j["pit_stations_gl"].size() == CAR_COUNT)
+            for (int i = 0; i < CAR_COUNT; ++i) pitStations[i] = get_vec3(j["pit_stations_gl"][i]);
         if (j.contains("car_start_gl")) coords.carStart = get_vec3(j["car_start_gl"]);
         if (j.contains("track")) trackHalfWidth = j["track"].value("width", 14.0f) * 0.5f;
         if (j.contains("car_forward_gl")) coords.carForward = get_vec3(j["car_forward_gl"]);
@@ -936,6 +941,16 @@ void loadSceneCoords() {
                 return b;
             };
 
+            if (j.contains("venue_boxes")) {
+                for (const auto& box : j["venue_boxes"]) {
+                    colliders.push_back(parse_aabb(box));
+                    glm::vec3 facing = get_vec3(box.at("facing"));
+                    glm::mat4 stand = glm::translate(glm::mat4(1), get_vec3(box.at("front_row")));
+                    stand = glm::rotate(stand,std::atan2(facing.x,facing.z),glm::vec3(0,1,0));
+                    stand = glm::scale(stand,glm::vec3(box.at("width").get<float>()/160, .7f/.9f, 1.7f/3));
+                    cornerCrowds.push_back(glm::translate(stand,glm::vec3(0,0,-24)));
+                }
+            }
             if (j["aabb"].contains("barrier_segments")) {
                 for (const auto& seg : j["aabb"]["barrier_segments"]) {
                     colliders.push_back(parse_aabb(seg));
@@ -999,7 +1014,7 @@ void buildPath() {
     size_t count = coords.waypoints.size();
     if (count < 2) return;
 
-    const int samplesPerSegment = 24;
+    const int samplesPerSegment = 8;
     for (size_t i = 0; i < count; ++i) {
         glm::vec3 p0 = coords.waypoints[(i + count - 1) % count];
         glm::vec3 p1 = coords.waypoints[i];
@@ -1019,6 +1034,13 @@ void buildPath() {
         splineArc.push_back(splineArc.back() + glm::length(delta));
     }
     lapLength = splineArc.back();
+    sceneMin = sceneMax = splinePoints.front();
+    for (const auto& point : splinePoints) {
+        sceneMin = glm::min(sceneMin, point);
+        sceneMax = glm::max(sceneMax, point);
+    }
+    sceneMin -= glm::vec3(140,0,140);
+    sceneMax += glm::vec3(140,120,140);
 }
 
 float wrapSplineDistance(float distance) {
@@ -1153,12 +1175,12 @@ void rebaseCarTiming(CarState& car, float distance) {
     car.rules.slowTime = 0.0f;
 }
 
-bool isInsidePitBox(const glm::vec3& pos) {
-    return pos.x >= 10.5f && pos.x <= 25.5f && pos.z >= 50.0f && pos.z <= 57.0f;
+bool isInsidePitBox(const glm::vec3& pos, int station) {
+    return std::abs(pos.x - pitStations[station].x) <= 7 && std::abs(pos.z - pitStations[station].z) <= 2.8f;
 }
 
 bool isInsidePitLane(const glm::vec3& pos) {
-    return pos.x >= -61.0f && pos.x <= 61.0f && pos.z >= 47.0f && pos.z <= 59.5f;
+    return pos.x >= -116.0f && pos.x <= 116.0f && pos.z >= 47.0f && pos.z <= 59.5f;
 }
 
 TrackSurface trackSurfaceAt(const glm::vec3& position) {
@@ -1358,21 +1380,10 @@ const CarState* yellowCarAhead(const CarState& car) {
     return ahead;
 }
 
-bool pitOccupied(const CarState& requester) {
-    // A player already parked in the box gets serviced before an incoming AI.
-    bool playerInBox = requester.manual && isInsidePitBox(glm::vec3(requester.pose[3]));
-    for (const CarState& other : cars) {
-        if (&other == &requester) continue;
-        if ((other.pitRoute != PitRoute::Racing && !playerInBox) || other.pitStopActive ||
-            (other.manual && isInsidePitBox(glm::vec3(other.pose[3])))) return true;
-    }
-    return false;
-}
-
 void startPitStop(int carIndex, bool snapToBox) {
     if (carIndex < 0 || carIndex >= CAR_COUNT) return;
     CarState& state = cars[carIndex];
-    if (state.pitStopActive || pitOccupied(state)) return;
+    if (state.pitStopActive) return;
     state.pitStopActive = true;
     state.boxRequested = false;
     if (carIndex == focusedCar) {
@@ -1392,11 +1403,11 @@ void startPitStop(int carIndex, bool snapToBox) {
     state.roll = 0.0f;
     state.pitch = 0.0f;
     if (snapToBox) {
-        state.pitStartPos = PIT_BOX_CENTER;
+        state.pitStartPos = pitStations[state.pitStation];
         state.pitStartYaw = 0.0f;
         state.yaw = 0.0f;
-        state.pose = buildCarPose(PIT_BOX_CENTER, 0.0f, 0.0f, 0.0f);
-        rebaseCarTiming(state, nearestSplineDistance(PIT_BOX_CENTER));
+        state.pose = buildCarPose(pitStations[state.pitStation], 0.0f, 0.0f, 0.0f);
+        rebaseCarTiming(state, nearestSplineDistance(pitStations[state.pitStation]));
         syncCarRenderState(state);
         if (carIndex == focusedCar && followView == FollowView::Chase) snapChaseCamera();
     } else {
@@ -1440,7 +1451,7 @@ void updateCarPitStop(CarState& state, float dt) {
     state.pitStopTimer += dt;
     float p = glm::clamp(state.pitStopTimer / PIT_STOP_DURATION, 0.0f, 1.0f);
     float align = glm::smoothstep(0.0f, 0.18f, p);
-    glm::vec3 pos = glm::mix(state.pitStartPos, PIT_BOX_CENTER, align);
+    glm::vec3 pos = glm::mix(state.pitStartPos, pitStations[state.pitStation], align);
     float yaw = state.pitStartYaw + wrapAngle(0.0f - state.pitStartYaw) * align;
 
     float jackUp = glm::smoothstep(0.15f, 0.25f, p) * (1.0f - glm::smoothstep(0.74f, 0.84f, p));
@@ -1470,10 +1481,10 @@ void updateCarPitStop(CarState& state, float dt) {
                                TIRE_COMPOUNDS[state.tireCompound].name + ". Clear to go.", 1.0);
         }
         if (!state.manual) state.explicitPitTyres = false;
-        state.pose = buildCarPose(PIT_BOX_CENTER, 0.0f, 0.0f, 0.0f);
+        state.pose = buildCarPose(pitStations[state.pitStation], 0.0f, 0.0f, 0.0f);
         if (!state.manual) {
             state.pitRoute = PitRoute::Leaving;
-            state.pitMergeDistance = nearestSplineDistance({82.0f, 0.0f, 40.0f});
+            state.pitMergeDistance = nearestSplineDistance({126.0f, 0.0f, 40.0f});
             state.aiLane = 4.2f;
             state.laneVelocity = 0.0f;
             state.laneNudge = 0.0f;
@@ -1507,11 +1518,10 @@ bool needsAiPitStop(int carIndex) {
 void updateAiPitRoute(int carIndex, float dt) {
     CarState& car = cars[carIndex];
     bool entering = car.pitRoute == PitRoute::Entering;
-    glm::vec3 from = entering ? car.pitEntryPos : PIT_BOX_CENTER;
-    glm::vec3 to = entering ? PIT_BOX_CENTER : lanePoint(car.pitMergeDistance, car.aiLane);
+    glm::vec3 from = entering ? car.pitEntryPos : pitStations[carIndex];
+    glm::vec3 to = entering ? pitStations[carIndex] : lanePoint(car.pitMergeDistance, car.aiLane);
     glm::vec3 pos(car.pose[3]);
     float stopX = to.x;
-    if (entering && pitOccupied(car)) stopX -= 8.0f;
     float remaining = std::max(0.0f, stopX - pos.x);
     float grip = tireGrip(car, trackWetness);
     float braking = AI_BRAKE * grip;
@@ -1521,12 +1531,21 @@ void updateAiPitRoute(int carIndex, float dt) {
     if (remaining <= 0.001f) car.speed = 0.0f;
     recoverEnergy(car, oldSpeed - car.speed);
     pos.x += std::min(remaining, car.speed * dt);
-    // Cross the track edge inside the apron end walls at x = +/-61 m.
-    float turnStart = entering ? -58.0f : 23.0f;
-    float turnEnd = entering ? -14.0f : 58.0f;
-    float t = glm::clamp((pos.x - turnStart) / (turnEnd - turnStart), 0.0f, 1.0f);
-    pos.z = glm::mix(from.z, to.z, t * t * (3.0f - 2.0f * t));
-    float heading = -std::atan((to.z - from.z) * 6.0f * t * (1.0f - t) / (turnEnd - turnStart));
+    // Use the common transit lane until the final turn into this garage.
+    float stationX = pitStations[carIndex].x;
+    float startX, endX, startZ, endZ;
+    if (entering && pos.x < stationX - 18) {
+        startX = car.pitEntryPos.x; endX = -83; startZ = from.z; endZ = 49.5f;
+    } else if (entering) {
+        startX = stationX - 18; endX = stationX; startZ = 49.5f; endZ = to.z;
+    } else if (pos.x < 80) {
+        startX = stationX; endX = stationX + 18; startZ = from.z; endZ = 49.5f;
+    } else {
+        startX = 80; endX = to.x; startZ = 49.5f; endZ = to.z;
+    }
+    float t = glm::clamp((pos.x-startX)/(endX-startX), 0.f, 1.f);
+    pos.z = glm::mix(startZ,endZ,t*t*(3-2*t));
+    float heading = -std::atan((endZ-startZ)*6*t*(1-t)/(endX-startX));
     float yawChange = wrapAngle(heading - car.yaw);
     car.steerAngle = glm::clamp(yawChange * 3.0f /
                                 std::max(car.speed * dt, 0.01f), -0.45f, 0.45f);
@@ -1564,8 +1583,8 @@ void updateCars(float dt) {
 
         glm::vec3 racePosition(state.pose[3]);
         if (carsMoving && state.pitRoute == PitRoute::Racing && state.pitStopCooldown <= 0.0f &&
-            racePosition.x >= -115.0f && racePosition.x <= -90.0f &&
-            std::abs(racePosition.z - 40.0f) < 10.0f && (state.boxRequested || needsAiPitStop(i)) && !pitOccupied(state)) {
+            racePosition.x >= -145.0f && racePosition.x <= -119.0f &&
+            std::abs(racePosition.z - 40.0f) < 10.0f && (state.boxRequested || needsAiPitStop(i))) {
             if (!state.explicitPitTyres && !state.boxRequested) state.nextTireCompound = aiPitCompound(i, trackWetness);
             state.pitRoute = PitRoute::Entering;
             state.pitEntryPos = racePosition;
@@ -2077,24 +2096,24 @@ glm::vec3 resolveStaticCollisions(const CarState& state, glm::vec3& position, co
         for (float offset : {-1.3f, 0.0f, 1.3f}) {
             glm::vec3 center = position + forward * (offset * state.scale);
 
-            if (center.x < SCENE_MIN.x + radius) {
-                float pen = (SCENE_MIN.x + radius) - center.x;
+            if (center.x < sceneMin.x + radius) {
+                float pen = (sceneMin.x + radius) - center.x;
                 position.x += pen;
                 totalNormal += glm::vec3(1.0f, 0.0f, 0.0f) * pen;
                 center.x += pen;
-            } else if (center.x > SCENE_MAX.x - radius) {
-                float pen = center.x - (SCENE_MAX.x - radius);
+            } else if (center.x > sceneMax.x - radius) {
+                float pen = center.x - (sceneMax.x - radius);
                 position.x -= pen;
                 totalNormal += glm::vec3(-1.0f, 0.0f, 0.0f) * pen;
                 center.x -= pen;
             }
-            if (center.z < SCENE_MIN.z + radius) {
-                float pen = (SCENE_MIN.z + radius) - center.z;
+            if (center.z < sceneMin.z + radius) {
+                float pen = (sceneMin.z + radius) - center.z;
                 position.z += pen;
                 totalNormal += glm::vec3(0.0f, 0.0f, 1.0f) * pen;
                 center.z += pen;
-            } else if (center.z > SCENE_MAX.z - radius) {
-                float pen = center.z - (SCENE_MAX.z - radius);
+            } else if (center.z > sceneMax.z - radius) {
+                float pen = center.z - (sceneMax.z - radius);
                 position.z -= pen;
                 totalNormal += glm::vec3(0.0f, 0.0f, -1.0f) * pen;
                 center.z -= pen;
@@ -2201,7 +2220,7 @@ void updateManualCar(CarState& state, float dt) {
     state.pitStopCooldown = std::max(0.0f, state.pitStopCooldown - dt);
 
     glm::vec3 currentPos(state.pose[3]);
-    if (isInsidePitBox(currentPos) && std::abs(state.speed) < 7.5f && state.pitStopCooldown <= 0.0f && !pitOccupied(state)) {
+    if (isInsidePitBox(currentPos, state.pitStation) && std::abs(state.speed) < 7.5f && state.pitStopCooldown <= 0.0f) {
         startPitStop(focusedCar, false);
         return;
     }
@@ -2215,7 +2234,7 @@ void updateManualCar(CarState& state, float dt) {
     bool pitLane = isInsidePitLane(currentPos);
     bool limited = pitLane && state.rules.pitLimiter;
     float pitApproachDistance = lapLength > 0.0f
-        ? forwardLapGap(state.timing.splineT, nearestSplineDistance({-100.0f, 0.0f, 40.0f}) / lapLength) * lapLength
+        ? forwardLapGap(state.timing.splineT, nearestSplineDistance({-130.0f, 0.0f, 40.0f}) / lapLength) * lapLength
         : std::numeric_limits<float>::max();
     bool approachingRequestedPit = state.boxRequested && !pitLane && pitApproachDistance < 120.0f;
     bool pitSpeedControl = pitLane || approachingRequestedPit;
@@ -2300,6 +2319,11 @@ void updateManualCar(CarState& state, float dt) {
     forwardSpeed = std::clamp(forwardSpeed, -DRIVE_REVERSE_SPEED, speedLimit);
     if (pitSpeedControl && forwardSpeed > 0.0f) {
         float targetSpeed = PIT_SPEED_LIMIT;
+        if (pitLane && state.boxRequested && state.pitStopCooldown <= 0) {
+            glm::vec3 toBox = pitStations[state.pitStation] - currentPos;
+            if (toBox.x >= -3 && std::abs(toBox.z) < 6)
+                targetSpeed = std::min(targetSpeed, std::sqrt(14.f * std::max(0.f,toBox.x)));
+        }
         float maximumReduction = (pitLane ? 12.0f : 7.0f) * dt;
         forwardSpeed = std::min(forwardSpeed, std::max(targetSpeed, forwardSpeed - maximumReduction));
     }
@@ -2515,6 +2539,7 @@ std::vector<glm::mat4> loadPineInstances() {
 void initCars() {
     for (int i = 0; i < CAR_COUNT; ++i) {
         CarState& state = cars[i];
+        state.pitStation = i;
         state.speed = CAR_SETUPS[i].speed;
         state.cruiseSpeed = CAR_SETUPS[i].speed;
         state.laneOffset = CAR_SETUPS[i].laneOffset;
@@ -2543,6 +2568,9 @@ void initModels() {
     addAsset("barriers");
     addAsset("pit_building");
     addAsset("grandstand");
+    addAsset("monza_venue");
+    addAsset("gravel");
+    addAsset("monza_signs");
     addAsset("start_bridge");
     addAsset("light_poles");
     crowdAsset = loadModel("crowd");
@@ -2597,10 +2625,10 @@ void initLighting() {
 
     glGenBuffers(1, &lightPosSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightPosSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + 2) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + CAR_COUNT) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
     glGenBuffers(1, &lightColorSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightColorSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + 2) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + CAR_COUNT) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
     glGenBuffers(1, &tileCountSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, tileCountSSBO);
     glBufferData(GL_SHADER_STORAGE_BUFFER, tileCounts.size() * sizeof(int), nullptr, GL_DYNAMIC_DRAW);
@@ -2615,15 +2643,11 @@ void initLighting() {
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, tileIndexSSBO);
 }
 
-glm::vec3 currentPitSignalColor() {
+glm::vec3 currentPitSignalColor(int station) {
     float t = (float)glfwGetTime();
-    for (const CarState& state : cars) {
-        if (state.pitStopActive) {
-            float pulse = 0.55f + 0.45f * std::sin(t * 14.0f);
-            return glm::vec3(4.2f, 1.35f, 0.08f) * pulse;
-        }
-    }
-    const CarState& focus = cars[focusedCar];
+    const auto& focus = cars[station];
+    if (focus.pitStopActive)
+        return glm::vec3(4.2f, 1.35f, 0.08f) * (0.55f + 0.45f * std::sin(t * 14.0f));
     if (focus.pitStopCooldown > 3.2f) {
         float flash = 0.6f + 0.4f * std::sin(t * 18.0f);
         return glm::vec3(0.15f, 4.5f, 0.55f) * flash;
@@ -2635,33 +2659,26 @@ glm::vec3 currentPitSignalColor() {
     return glm::vec3(0.18f, 2.6f, 0.48f);
 }
 
-void computePitMechanicTransforms(std::array<glm::mat4, 4>& outTransforms) {
-    int servicingCar = -1;
-    for (int i = 0; i < CAR_COUNT; ++i) {
-        if (cars[i].pitStopActive) {
-            servicingCar = i;
-            break;
-        }
-    }
-
+void computePitMechanicTransforms(int station, std::array<glm::mat4, 4>& outTransforms) {
+    const auto& state = cars[station];
     float t = (float)glfwGetTime();
-    float p = servicingCar >= 0
-        ? glm::clamp(cars[servicingCar].pitStopTimer / PIT_STOP_DURATION, 0.0f, 1.0f)
+    float p = state.pitStopActive
+        ? glm::clamp(state.pitStopTimer / PIT_STOP_DURATION, 0.0f, 1.0f)
         : 0.0f;
-    float approach = servicingCar >= 0
+    float approach = state.pitStopActive
         ? glm::smoothstep(0.0f, 0.22f, p) * (1.0f - glm::smoothstep(0.76f, 0.98f, p))
         : 0.0f;
-    float work = servicingCar >= 0
+    float work = state.pitStopActive
         ? glm::smoothstep(0.20f, 0.28f, p) * (1.0f - glm::smoothstep(0.70f, 0.78f, p))
         : 0.0f;
 
-    glm::vec3 boxCenter = servicingCar >= 0 ? glm::vec3(cars[servicingCar].renderPose[3]) : PIT_BOX_CENTER;
+    glm::vec3 boxCenter = state.pitStopActive ? glm::vec3(state.renderPose[3]) : pitStations[state.pitStation];
     boxCenter.y = 0.0f;
 
     for (int i = 0; i < 4; ++i) {
         float sideSign = (i % 2 == 0) ? -1.0f : 1.0f;
         float axleX = (i < 2) ? 1.50f : -1.50f;
-        glm::vec3 standbyPos(PIT_BOX_CENTER.x + axleX, 0.0f, PIT_BOX_CENTER.z + sideSign * 2.35f);
+        glm::vec3 standbyPos(pitStations[state.pitStation].x + axleX, 0.0f, pitStations[state.pitStation].z + sideSign * 2.35f);
         glm::vec3 workPos(boxCenter.x + axleX, 0.0f, boxCenter.z + sideSign * 1.48f);
 
         float gunJitter = work * 0.04f * std::sin(t * 34.0f + i * 1.7f);
@@ -2697,9 +2714,10 @@ void updateLighting(const glm::mat4& vp, const glm::mat4& viewMatrix) {
             lightColorIntensity.emplace_back(light.color, 1.0f);
         }
     }
-    glm::vec3 pitBeacon = currentPitSignalColor() * 0.42f;
-    lightPosRadius.emplace_back(glm::vec3(PIT_BOX_CENTER.x, 3.9f, PIT_BOX_CENTER.z), 20.0f);
-    lightColorIntensity.emplace_back(pitBeacon, 1.0f);
+    for (int i = 0; i < CAR_COUNT; ++i) {
+        lightPosRadius.emplace_back(pitStations[i] + glm::vec3(0,3.9f,0), 16.f);
+        lightColorIntensity.emplace_back(currentPitSignalColor(i)*0.42f, 1.f);
+    }
 
     std::fill(tileCounts.begin(), tileCounts.end(), 0);
 
@@ -2816,8 +2834,9 @@ void updateSky(float dt) {
 }
 
 void updateLightSpaceMatrix() {
-    const glm::vec3 circuitMin(-230.0f, 0.0f, -150.0f);
-    const glm::vec3 circuitMax(240.0f, 40.0f, 90.0f);
+    const auto eye = myCamera.getPosition();
+    const glm::vec3 circuitMin(eye.x-200, 0, eye.z-200);
+    const glm::vec3 circuitMax(eye.x+200, 50, eye.z+200);
     const glm::vec3 center = (circuitMin + circuitMax) * 0.5f;
     glm::vec3 lightDirection = currentLightDirection();
     glm::vec3 up = std::abs(glm::dot(lightDirection, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.98f
@@ -3183,7 +3202,7 @@ void initPostProcessQuad() {
 void postProcess() {
     glDisable(GL_DEPTH_TEST);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-    glm::mat4 currentVP = view * renderProjection;
+    glm::mat4 currentVP = renderProjection * view;
     glm::mat4 invVP = glm::inverse(currentVP);
 
     // Screen-space reflections on the wet surface.
@@ -3388,7 +3407,7 @@ void updateRain(float dt) {
 }
 
 void initOpenGLWindow() {
-    myWindow.Create(1280, 800, "F1 Night Circuit");
+    myWindow.Create(1280, 800, "Monza | Autodromo Nazionale");
 }
 
 void setWindowCallbacks() {
@@ -3694,7 +3713,7 @@ void renderUI() {
     ImGuiIO& io = ImGui::GetIO();
     ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(0.86f);
-    ImGui::Begin("F1 Night Control", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::Begin("Monza | Race Control", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 
     ImGui::Text("FPS: %.1f | Frame: %.2f ms", io.Framerate, 1000.0f / std::max(io.Framerate, 0.001f));
     ImGui::Text("Mode: %s | Speed: %.1f m/s", currentModeLabel(), std::abs(cars[focusedCar].speed));
@@ -3813,14 +3832,14 @@ void renderUI() {
     } else if (focus.pitStopCooldown > 3.2f) {
         pitStatus = "PIT STOP COMPLETE - GO! GO!";
         statusColor = ImVec4(0.25f, 1.0f, 0.45f, 1.0f);
-    } else if (isInsidePitBox(focusPos)) {
+    } else if (isInsidePitBox(focusPos, focusedCar)) {
         pitStatus = "IN PIT BOX (Slow down < 7.5 m/s or press E)";
         statusColor = ImVec4(0.30f, 1.0f, 0.65f, 1.0f);
     } else if (isInsidePitLane(focusPos)) {
         pitStatus = "IN PIT LANE (Enter Red/Yellow Box or press E)";
         statusColor = ImVec4(0.35f, 0.90f, 1.0f, 1.0f);
     }
-    ImGui::TextColored(statusColor, "Pit Status: %s", pitStatus);
+    ImGui::TextColored(statusColor, "Garage %d of 4 (entry order) | %s", focusedCar + 1, pitStatus);
 
     float pitProgress = focus.pitStopActive
         ? glm::clamp(focus.pitStopTimer / PIT_STOP_DURATION, 0.0f, 1.0f)
@@ -4004,8 +4023,8 @@ void moveCameraStep(gps::MOVE_DIRECTION direction, float distance) {
     myCamera.move(direction, distance);
 
     glm::vec3 target = myCamera.getPosition();
-    target.x = std::clamp(target.x, SCENE_MIN.x, SCENE_MAX.x);
-    target.z = std::clamp(target.z, SCENE_MIN.z, SCENE_MAX.z);
+    target.x = std::clamp(target.x, sceneMin.x, sceneMax.x);
+    target.z = std::clamp(target.z, sceneMin.z, sceneMax.z);
 
     glm::vec3 resolved = before;
     if (!cameraBlocked(glm::vec3(target.x, before.y, before.z))) resolved.x = target.x;
@@ -4134,12 +4153,9 @@ void updateCamera(float dt) {
     }
     if (cameraTour) {
         tourTime += dt;
-        const glm::vec3 center(0.0f, 0.0f, -25.0f);
-        float angle = tourTime * 0.10f;
-        glm::vec3 position(
-            center.x + std::cos(angle) * 330.0f,
-            150.0f + std::sin(tourTime * 0.23f) * 25.0f,
-            center.z + std::sin(angle) * 330.0f);
+        glm::vec3 tangent;
+        glm::vec3 center = samplePath(tourTime * 62, tangent);
+        glm::vec3 position = center - tangent * 85.f + glm::vec3(-tangent.z*55,66,tangent.x*55);
         myCamera.setView(position, center);
     } else if (followView == FollowView::Chase) {
         updateChaseCamera(dt);
@@ -4191,13 +4207,12 @@ void renderShadowPass() {
     }
     if (containersAsset) drawDepth(containersAsset->model, containersAsset->transform);
     if (towerAsset) drawDepth(towerAsset->model, towerAsset->transform);
-    if (pitBoxAsset) drawDepth(pitBoxAsset->model, pitBoxAsset->transform);
-    if (pitMechanicAsset) {
-        std::array<glm::mat4, 4> mechTransforms;
-        computePitMechanicTransforms(mechTransforms);
-        for (const glm::mat4& m : mechTransforms) {
-            drawDepth(pitMechanicAsset->model, m);
-        }
+    for (int i = 0; i < CAR_COUNT; ++i) {
+        glm::mat4 box = glm::translate(glm::mat4(1), glm::vec3(pitStations[i].x,0,0));
+        std::array<glm::mat4,4> crew;
+        computePitMechanicTransforms(i,crew);
+        drawDepth(pitBoxAsset->model, box);
+        for (const auto& mechanic : crew) drawDepth(pitMechanicAsset->model, mechanic);
     }
     if (pineTreeAsset && !pineInstances.empty()) {
         glUniformMatrix4fv(depthModelLoc, 1, GL_FALSE, glm::value_ptr(pineTreeAsset->transform));
@@ -4457,15 +4472,12 @@ void renderScene(float dt) {
     if (treesAsset) drawLit(treesAsset->model, treesAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f);
     if (containersAsset) drawLit(containersAsset->model, containersAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f);
     if (towerAsset) drawLit(towerAsset->model, towerAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f);
-    if (pitBoxAsset) {
-        drawLit(pitBoxAsset->model, pitBoxAsset->transform, glm::vec3(1.0f), 0.0f, 0.0f, currentPitSignalColor());
-    }
-    if (pitMechanicAsset) {
-        std::array<glm::mat4, 4> mechTransforms;
-        computePitMechanicTransforms(mechTransforms);
-        for (const glm::mat4& m : mechTransforms) {
-            drawLit(pitMechanicAsset->model, m, glm::vec3(1.0f), 0.0f, 0.0f);
-        }
+    for (int i = 0; i < CAR_COUNT; ++i) {
+        glm::mat4 box = glm::translate(glm::mat4(1), glm::vec3(pitStations[i].x,0,0));
+        std::array<glm::mat4,4> crew;
+        computePitMechanicTransforms(i,crew);
+        drawLit(pitBoxAsset->model, box, crewColors[i], .35f, 0, currentPitSignalColor(i));
+        for (const auto& mechanic : crew) drawLit(pitMechanicAsset->model, mechanic, crewColors[i], .65f, 0);
     }
     if (pineTreeAsset && !pineInstances.empty()) {
         glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(pineTreeAsset->transform)));
@@ -4490,6 +4502,10 @@ void renderScene(float dt) {
         glm::mat4 crowdTransform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, sway, 0.0f))
                                  * glm::rotate(glm::mat4(1.0f), twist, glm::vec3(0.0f, 1.0f, 0.0f));
         drawLit(crowdAsset->model, crowdTransform, glm::vec3(1.0f), 0.0f, 0.0f);
+        for (const auto& stand : cornerCrowds) {
+            if (glm::distance(myCamera.getPosition(), glm::vec3(stand[3])) < 280)
+                drawLit(crowdAsset->model, stand*crowdTransform, glm::vec3(1), 0, 0);
+        }
     }
 
     float timeNow = (float)glfwGetTime();
@@ -4530,7 +4546,7 @@ void renderScene(float dt) {
     renderRainParticles();
 
     postProcess();
-    prevViewProjection = view * renderProjection;
+    prevViewProjection = renderProjection * view;
 }
 
 void updateRaceAudio(float dt) {
@@ -4568,8 +4584,8 @@ void updateRaceAudio(float dt) {
             glm::vec3 pos(other.renderPose[3]);
             if (other.pitStopActive) {
                 float p = other.pitStopTimer / PIT_STOP_DURATION;
-                frame.gun = glm::smoothstep(0.20f,0.28f,p)*(1-glm::smoothstep(0.70f,0.78f,p))
-                          / (1+0.07f*glm::distance(pos,listener));
+                frame.gun = std::max(frame.gun, glm::smoothstep(0.20f,0.28f,p)*(1-glm::smoothstep(0.70f,0.78f,p))
+                          / (1+0.07f*glm::distance(pos,listener)));
             }
             if (&other == &car) continue;
             float relative = glm::length((glm::vec3(other.pose[3])-other.prev.position)/FIXED_DT - velocity);

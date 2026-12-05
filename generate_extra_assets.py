@@ -5,10 +5,12 @@ import json
 import math
 import os
 import random
+from collections import defaultdict
 import struct
 import zlib
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
+from generate_f1_scene import runoff
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "models" / "f1_circuit"
@@ -16,6 +18,7 @@ TEX_SIZE = 512
 BILLBOARD_TEX_SIZE = 1024
 
 MATERIALS = {
+    "monza_signs": ("monza_signs.png", "concrete.png", (.95,.95,.95), (.15,.15,.15), 16),
     "crowd": ("crowd.png", "crowd_specular.png", (0.90, 0.90, 0.90), (0.08, 0.08, 0.08), 12),
     "billboards": ("billboards.png", "billboards_specular.png", (0.95, 0.95, 0.95), (0.45, 0.45, 0.45), 48),
     "trees": ("trees.png", "trees_specular.png", (0.30, 0.45, 0.24), (0.03, 0.03, 0.03), 6),
@@ -36,12 +39,12 @@ BARRIER_OFFSET = 10.0
 WAYPOINTS = SCENE_COORDS["waypoints_gl"]
 GRANDSTAND_AABB = SCENE_COORDS["aabb"]["grandstand"]
 PIT_AABB = SCENE_COORDS["aabb"]["pit_building"]
-PIT_APRON_AABB = {"min": [-64.0, 0.0, 46.0], "max": [64.0, 10.0, 60.0]}
+PIT_APRON_AABB = {"min": [-117.0, 0.0, 46.0], "max": [117.0, 10.0, 60.0]}
 BRIDGE_AABB = {"min": [-1.5, 0.0, 25.0], "max": [1.5, 10.0, 59.5]}
 LIGHT_HEADS = SCENE_COORDS.get("light_heads_gl", [])
 
 
-def _build_track_samples(samples_per_segment=32):
+def _build_track_samples(samples_per_segment=6):
     pts = [(w[0], w[2]) for w in WAYPOINTS]
     n = len(pts)
     samples = []
@@ -77,11 +80,24 @@ def _build_track_samples(samples_per_segment=32):
 _TRACK_SAMPLES, _TRACK_NODES = _build_track_samples()
 
 
-def track_distance(x, z):
-    if not _TRACK_SAMPLES:
-        return 1e9
-    best_sq = min((x - a) * (x - a) + (z - b) * (z - b) for a, b in _TRACK_SAMPLES)
-    return math.sqrt(best_sq)
+# Index the centreline so planting the surrounding park does not scan an entire
+# lap for every candidate. A 40 m cell covers the largest gravel bed.
+_road_cells = defaultdict(list)
+for node in _TRACK_NODES:
+    _road_cells[math.floor(node[0]/40),math.floor(node[1]/40)].append(node)
+
+
+def road_clearance(x,z):
+    gx,gz = math.floor(x/40), math.floor(z/40)
+    nearby = (n for dx in (-1,0,1) for dz in (-1,0,1)
+              for n in _road_cells.get((gx+dx,gz+dz), ()))
+    closest = min(nearby,key=lambda n:(x-n[0])**2+(z-n[1])**2,default=None)
+    if closest is None:
+        return math.inf
+    px,pz,_,_,nx,nz,d = closest
+    side = -1 if (x-px)*nx+(z-pz)*nz > 0 else 1
+    return math.hypot(x-px,z-pz) - runoff(d,side)
+
 
 
 def _in_box_xz(x, z, box, margin=0.0):
@@ -90,7 +106,7 @@ def _in_box_xz(x, z, box, margin=0.0):
 
 
 def is_position_clear(x, z, min_track_dist=13.5, extra_boxes=(), margin=3.0):
-    if track_distance(x, z) < min_track_dist:
+    if road_clearance(x, z) < min_track_dist:
         return False
     if _in_box_xz(x, z, GRANDSTAND_AABB, margin=margin + 1.5):
         return False
@@ -103,7 +119,7 @@ def is_position_clear(x, z, min_track_dist=13.5, extra_boxes=(), margin=3.0):
     for hx, _, hz in LIGHT_HEADS:
         if math.hypot(x - hx, z - hz) < margin + 1.5:
             return False
-    for box in extra_boxes:
+    for box in (*SCENE_COORDS.get("venue_boxes", []), *extra_boxes):
         if _in_box_xz(x, z, box, margin=margin):
             return False
     return True
@@ -952,23 +968,56 @@ def build_tower():
     return ob, bbox_from_verts(verts)
 
 
+def build_monza_signs():
+    labels = ["AUTODROMO NAZIONALE MONZA", "RETTIFILO", "ROGGIA", "LESMO 1",
+              "LESMO 2", "ASCARI", "CURVA ALBORETO", "150", "100", "50",
+              "BOX 1", "BOX 2", "BOX 3", "BOX 4"]
+    atlas = Image.new("RGB",(1024,1024),(25,33,38))
+    draw = ImageDraw.Draw(atlas)
+    for i,label in enumerate(labels):
+        y = 64*i
+        try:
+            font = ImageFont.truetype("DejaVuSans-Bold.ttf",48)
+        except OSError:
+            font = ImageFont.load_default()
+        draw.text((512,y+30),label,font=font,anchor="mm",fill="white")
+        for j,color in enumerate(("#20965e","white","#cd303c")):
+            draw.rectangle((j*342,y+58,(j+1)*342,y+62), fill=color)
+    atlas.save(OUT/"monza_signs.png")
+    verts,faces,uvs = [],[],[]
+    def board(x,z,h,rx,rz,width,height,row):
+        base = len(verts)
+        for side,top in [(-1,0),(1,0),(1,1),(-1,1)]:
+            verts.append((x+rx*side*width/2,h+height*top,z+rz*side*width/2))
+        # Crop each tile to its lettering so small brake boards stay legible.
+        span = min(0.5,max(.057,len(labels[row])*.019))
+        uvs.extend([(.5-span,1-(row+1)/16),(.5+span,1-(row+1)/16),
+                    (.5+span,1-row/16),(.5-span,1-row/16)])
+        faces.append([base,base+1,base+2,base+3])
+    board(-1.22,43,8.75,0,1,29,1.35,0)
+    for i,(x,_,z) in enumerate(SCENE_COORDS["pit_stations_gl"]):
+        board(x,59.15,3.8,1,0,8,1.75,10+i)
+        # North-facing facade is viewed looking towards +Z.
+        faces[-1].reverse()
+        uvs[-4:] = [uvs[-3],uvs[-4],uvs[-1],uvs[-2]]
+    for i,distance in enumerate((615,1816,2208,2557,3632,4810)):
+        for lead,row in [(220,i+1),(150,7),(100,8),(50,9)]:
+            x,z,tx,tz,rx,rz,_ = min(_TRACK_NODES,key=lambda n:abs(n[6]-distance+lead))
+            board(x+rx*10,z+rz*10,1.42,rx,rz,8 if lead==220 else 2.8,1.45,row)
+    write_obj("monza_signs",verts,faces,"monza_signs",uvs)
+    write_mtl("monza_signs","monza_signs")
+
+
 def build_pit_box():
-    """Visual Pit Lane & Pit Box markings on the asphalt in front of the pit building (centered at X=18.0, Z=53.5)
-    plus an overhead cantilevered Pit Stop Signaling Gantry and glowing LED pit beacons."""
+    """Reusable service station with alignment marks, gantry and pit beacons."""
     verts, faces, uvs = [], [], []
-    bx, bz = 18.0, 53.5
+    bx, bz = 0.0, 55.5
 
     UV_RED = (0.30, 0.70, 0.31, 0.36)
     UV_WHITE = (0.30, 0.70, 0.39, 0.42)
     UV_YELLOW = (0.30, 0.70, 0.43, 0.46)
     UV_CARBON = (0.06, 0.44, 0.05, 0.18)
     UV_LED = (0.91, 0.97, 0.91, 0.97)
-
-    # 1. Pit Lane Entry/Exit Dashed Corridor Lines (X in [-54, 54], Z = 48.2 and Z = 57.6)
-    for x_dash in range(-52, 54, 6):
-        add_box(verts, faces, (x_dash, 0.032, 48.2), (3.4, 0.012, 0.22), uvs=uvs, uv_rect=UV_WHITE)
-        if not (10 <= x_dash <= 26):
-            add_box(verts, faces, (x_dash, 0.032, 51.0), (2.8, 0.012, 0.16), uvs=uvs, uv_rect=UV_YELLOW)
 
     # 2. Pit Box Perimeter Frame (X in [11.0, 25.0], Z in [50.8, 56.2])
     box_w, box_d = 14.0, 5.4
@@ -1120,8 +1169,8 @@ def clean_pine_forest(extra_avoid_boxes=()):
                 f.write("f " + " ".join(f"{vi + 1}/{ti + 1}/{ni + 1}" for vi, ti, ni in face) + "\n")
         verts = new_verts
         print(f"Cleaned pine_forest.obj: kept {len(valid_tree_indices)} / {num_trees} trees")
-    else:
-        # Fallback if pine_forest.obj was already cleaned: filter ground clusters directly
+    elif len(verts) != num_trees * tree_stride:
+        # Recover positions from older assets with a different tree mesh.
         ground = [(x, z) for x, y, z in verts if abs(y) < 1e-5]
         clusters = []
         for x, z in ground:
@@ -1138,6 +1187,19 @@ def clean_pine_forest(extra_avoid_boxes=()):
             for cx, cz, _ in clusters
             if is_position_clear(cx, cz, min_track_dist=14.0, extra_boxes=extra_avoid_boxes, margin=3.5)
         ]
+
+    # Wooded belts around the park, with clearings along the paddock and stands.
+    rng = random.Random(1922)
+    for x,z,tx,tz,nx,nz,d in _TRACK_NODES[::6]:
+        if d < 380 or d > 5500:
+            continue
+        for side in (-1,1):
+            for _ in range(10):
+                lateral = side*rng.uniform(32,190)
+                along = rng.uniform(-12,12)
+                px,pz = x+nx*lateral+tx*along,z+nz*lateral+tz*along
+                if is_position_clear(px,pz,25,extra_avoid_boxes,6):
+                    pine_positions.append([round(px,4),round(pz,4)])
 
     (OUT / "pine_instances.json").write_text(
         json.dumps({"instances": pine_positions}, separators=(",", ":"))
@@ -1170,6 +1232,7 @@ def main():
     _, tower_box = build_tower()
 
     print("Building pit box and pit mechanic...")
+    build_monza_signs()
     build_pit_box()
     build_pit_mechanic()
 

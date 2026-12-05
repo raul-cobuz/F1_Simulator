@@ -88,12 +88,15 @@ void main() {
         vec3 dp2 = dFdy(fPosition);
         vec2 duv1 = dFdx(fTexCoords);
         vec2 duv2 = dFdy(fTexCoords);
-        vec3 T = normalize(dp1 * duv2.y - dp2 * duv1.y);
-        vec3 B = normalize(-dp1 * duv2.x + dp2 * duv1.x);
-        vec3 Nt = normalize(vec3(dot(N, T), dot(N, B), dot(N, cross(T, B))));
-        vec3 Vt = vec3(dot(V, T), dot(V, B), dot(V, cross(T, B)));
-        float height = texture(specularTexture, fTexCoords).r;
-        texCoords = fTexCoords - (Vt.xy / max(Vt.z, 0.3)) * height * parallaxStrength;
+        vec3 tangent = dp1 * duv2.y - dp2 * duv1.y;
+        vec3 bitangent = -dp1 * duv2.x + dp2 * duv1.x;
+        // Box-projected UVs can collapse on a vertical wall.
+        if (dot(tangent,tangent) > 1e-14 && dot(bitangent,bitangent) > 1e-14) {
+            vec3 T = normalize(tangent), B = normalize(bitangent);
+            vec3 Vt = vec3(dot(V,T), dot(V,B), dot(V,cross(T,B)));
+            float height = texture(specularTexture, fTexCoords).r;
+            texCoords -= (Vt.xy / max(Vt.z,0.3)) * height * parallaxStrength;
+        }
     }
 
     vec3 albedo = texture(diffuseTexture, texCoords).rgb;

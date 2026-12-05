@@ -39,6 +39,7 @@ WALL_HEIGHT = 1.4
 
 # key: (diffuse png, specular png, Kd, Ks, Ns)
 MATERIALS = {
+    "gravel": ("gravel.png", "asphalt_specular.png", (.85,.79,.68), (.16,.16,.16), 8),
     "track": ("asphalt.png", "asphalt_specular.png", (0.34, 0.34, 0.36), (0.85, 0.85, 0.85), 96),
     "curbs": ("curb.png", "curb.png", (0.90, 0.90, 0.90), (0.08, 0.08, 0.08), 32),
     "barriers": ("concrete.png", "concrete.png", (0.72, 0.72, 0.70), (0.12, 0.12, 0.12), 24),
@@ -56,7 +57,7 @@ MATERIALS = {
 
 EXPORTS = [
     "track", "curbs", "barriers", "pit_building", "grandstand", "start_bridge",
-    "light_poles", "ground", "car_body", "car_body_2", "car_body_3",
+    "light_poles", "gravel", "ground", "car_body", "car_body_2", "car_body_3",
     "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr",
     "pine_forest",
 ]
@@ -559,14 +560,6 @@ def _oriented(verts, face, target):
     return face if n[0] * target[0] + n[1] * target[1] + n[2] * target[2] >= 0 else list(reversed(face))
 
 
-WAYPOINTS = [
-    (0, -40), (20, -40), (90, -40), (150, -40), (190, -15), (200, 25),
-    (185, 65), (150, 90), (105, 105), (60, 100), (20, 80), (-15, 55),
-    (-45, 40), (-80, 50), (-115, 75), (-150, 85), (-180, 55), (-190, 15),
-    (-180, -20), (-160, -40), (-100, -40), (-40, -40),
-]
-
-
 def _catmull(p0, p1, p2, p3, t):
     t2, t3 = t * t, t * t * t
     return tuple(
@@ -575,6 +568,36 @@ def _catmull(p0, p1, p2, p3, t):
                + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3)
         for k in range(2)
     )
+
+
+def monza_waypoints():
+    """Project the geographic outline into the pit straight's local metre frame."""
+    coords = json.loads((ROOT / "tracks/monza_lonlat.json").read_text())[:-1]
+    lon, lat = coords[0]
+    east_scale = 111195 * math.cos(math.radians(lat))
+    local = [((a-lon)*east_scale, (b-lat)*111195) for a,b in coords]
+    dx, dy = local[1]
+    length = math.hypot(dx, dy)
+    points = [((e*dx+n*dy)/length, (n*dx-e*dy)/length) for e,n in local]
+    # Subdivide long straights before fitting the uniform Catmull-Rom spline.
+    controls = []
+    for i, (x,y) in enumerate(points):
+        ex,ey = points[(i+1) % len(points)]
+        count = max(1, math.ceil(math.hypot(ex-x, ey-y)/24))
+        for j in range(count):
+            px, py = x+(ex-x)*j/count, y+(ey-y)*j/count
+            if -180 < px < 450 and abs(py) < 12:
+                py = 0
+            controls.append((px,py))
+    raw = [_catmull(controls[i-1], p, controls[(i+1)%len(controls)],
+                    controls[(i+2)%len(controls)], j/16)
+           for i,p in enumerate(controls) for j in range(16)]
+    scale = 5793 / sum(math.dist(p,raw[i-1]) for i,p in enumerate(raw))
+    return [(x*scale,y*scale-40) for x,y in controls]
+
+
+WAYPOINTS = monza_waypoints()
+PIT_STATIONS = [-42, -14, 14, 42]
 
 
 def build_nodes(step=4.0, per_segment=16):
@@ -625,7 +648,7 @@ def build_ribbon(nodes, inner_off, outer_off, z, u_scale, material_key, name, fa
         for i in range(n):
             j = (i + 1) % n
             # Leave curb flush across the Pit Lane entry/box/exit on the pit side (side == -1)
-            if side == -1 and nodes[i][1] < -38.0 and -56.0 <= nodes[i][0] <= 56.0:
+            if side == -1 and abs(nodes[i][1]+40) < 2 and -115 <= nodes[i][0] <= 115:
                 continue
             i0, i1 = base + 2 * i, base + 2 * i + 1
             j0, j1 = base + 2 * j, base + 2 * j + 1
@@ -635,15 +658,47 @@ def build_ribbon(nodes, inner_off, outer_off, z, u_scale, material_key, name, fa
     return ob
 
 
+# Outside gravel beds, with tapered approaches and exits. Side +1 is left.
+RUNOFFS = [(490, 695, 1, 21), (1750, 1920, -1, 23), (2100, 2330, 1, 17),
+           (2450, 2650, 1, 19), (3530, 3670, -1, 22), (3680, 3870, 1, 17),
+           (4710, 5070, 1, 25)]
+
+
+def runoff(distance, side):
+    for start,end,edge,width in RUNOFFS:
+        if edge == side and start < distance < end:
+            return width * min(1, (distance-start)/50, (end-distance)/50)
+    return 0
+
+
+def build_gravel(nodes):
+    verts,faces,uvs = [],[],[]
+    for side in (-1,1):
+        for i,node in enumerate(nodes):
+            pair = (node,nodes[(i+1)%len(nodes)])
+            if not any(runoff(p[6],side) for p in pair):
+                continue
+            base = len(verts)
+            for x,y,tx,ty,lx,ly,d in pair:
+                for offset in (8.55,9.7+runoff(d,side)):
+                    px,py = x+lx*side*offset,y+ly*side*offset
+                    verts.append((px,py,.012))
+                    uvs.append((px/3,py/3))
+            faces.append(_oriented(verts,[base,base+1,base+3,base+2],(0,0,1)))
+    ob = new_object("gravel",verts,faces,"gravel")
+    explicit_uv(ob,uvs)
+    return ob
+
+
 def build_barriers(nodes):
-    """Build concrete barriers around the circuit, leaving an open Pit Lane & Pit Box apron
-    in front of the pit building (X in [-58, 58], Y = -50) enclosed by angled wing barriers at X = ±58..66."""
+    """Follow the gravel beds and leave the pit apron accessible from the straight."""
     verts, faces, boxes = [], [], []
     n = len(nodes)
     for side in (1, -1):
         base = len(verts)
         for x, y, tx, ty, lx, ly, dist in nodes:
-            for off in (side * (BARRIER_OFFSET - 0.2), side * (BARRIER_OFFSET + 0.2)):
+            offset = BARRIER_OFFSET + runoff(dist,side)
+            for off in (side * (offset - 0.2), side * (offset + 0.2)):
                 verts.append((x + lx * off, y + ly * off, 0.0))
                 verts.append((x + lx * off, y + ly * off, WALL_HEIGHT))
         for i in range(n):
@@ -651,23 +706,23 @@ def build_barriers(nodes):
             mx = 0.5 * (nodes[i][0] + nodes[j][0])
             my = 0.5 * (nodes[i][1] + nodes[j][1])
             # Open the outer barrier in front of the pit building so cars can enter the Pit Lane & Pit Box
-            if side == -1 and my < -38.0 and -58.0 <= mx <= 58.0:
+            if side == -1 and abs(my + 40) < 2 and -115 <= mx <= 115:
                 continue
             i0, j0 = base + 4 * i, base + 4 * j
             ib_i, it_i, ob_i, ot_i = i0, i0 + 1, i0 + 2, i0 + 3
             ib_j, it_j, ob_j, ot_j = j0, j0 + 1, j0 + 2, j0 + 3
             lx, ly = nodes[i][4], nodes[i][5]
+            # At a hairpin the inside offset can fold back over the next leg.
+            # Keep both the wall and its collision box clear of that asphalt.
+            segment_box = bbox_gl(verts[i0:i0+4] + verts[j0:j0+4])
+            lo,hi = segment_box["min"],segment_box["max"]
+            if any(math.hypot(max(lo[0]-px,0,px-hi[0]),max(lo[2]+py,0,-py-hi[2])) < 7.4
+                   for px,py,*_ in nodes):
+                continue
             faces.append(_oriented(verts, [ib_i, ib_j, it_j, it_i], (-side * lx, -side * ly, 0)))
             faces.append(_oriented(verts, [ob_i, ob_j, ot_j, ot_i], (side * lx, side * ly, 0)))
             faces.append(_oriented(verts, [it_i, it_j, ot_j, ot_i], (0, 0, 1)))
-            seg = [verts[i0 + k] for k in range(4)] + [verts[j0 + k] for k in range(4)]
-            boxes.append(bbox_gl(seg))
-
-    # Add two Pit Lane end-wall barriers closing the apron at X = -61 and X = +61 (from Y=-50 to Y=-59.4)
-    for end_x in (-60.5, 60.5):
-        b_start = len(verts)
-        add_box(verts, faces, (end_x, -54.7, WALL_HEIGHT * 0.5), (0.5, 9.6, WALL_HEIGHT))
-        boxes.append(bbox_gl(verts[b_start:]))
+            boxes.append(segment_box)
 
     ob = new_object("barriers", verts, faces, "barriers")
     box_uv(ob, 4.0)
@@ -675,7 +730,7 @@ def build_barriers(nodes):
 
 
 def build_ground():
-    verts = [(-1000, -1000, 0), (1000, -1000, 0), (1000, 1000, 0), (-1000, 1000, 0)]
+    verts = [(-3500, -3500, 0), (3500, -3500, 0), (3500, 3500, 0), (-3500, 3500, 0)]
     faces = [[0, 1, 2, 3]]
     uvs = [(-50.0, -50.0), (50.0, -50.0), (50.0, 50.0), (-50.0, 50.0)]
     ob = new_object("ground", verts, faces, "ground")
@@ -699,9 +754,79 @@ def build_grandstand():
     for i in range(6):
         h = 0.9 * (i + 1)
         add_box(verts, faces, (0, -24 + i * 3, h / 2), (160, 3, h))
+    # Covered central tribune opposite the garages.
+    for x in range(-78, 79, 12):
+        add_box(verts, faces, (x,-7.8,5.0),(0.45,0.5,10))
+    add_box(verts, faces,(0,-15,10.2),(162,18,0.45))
     ob = new_object("grandstand", verts, faces, "grandstand")
     box_uv(ob, 4.0)
     return ob, bbox_gl(verts)
+
+
+def build_monza_venue(nodes):
+    # Distances measured forward from the timing line, in metres.
+    verts, faces, uvs, boxes = [], [], [], []
+    def frame(distance):
+        return nodes[round(distance / nodes[1][6]) % len(nodes)]
+    def box(node, along, lateral, height, size, color, angle=0):
+        x,y,tx,ty,lx,ly,_ = node
+        add_box(verts, faces, (x+tx*along+lx*lateral,y+ty*along+ly*lateral,height),
+                size, math.atan2(ty,tx)+angle, uvs=uvs, uv_rect=color)
+    red, white, carbon = (0.32,0.38,0.29,0.32), (0.32,0.38,0.39,0.41), (.1,.14,.08,.12)
+    # Rettifilo, Roggia, both Lesmos, Ascari and the Alboreto bowl.
+    for dist,side,width in [(545,1,86),(685,1,60),(1780,1,72),(2150,1,48),
+                            (2520,1,48),(3590,-1,65),(3850,1,80),(4740,1,95),(5040,1,68)]:
+        node = frame(dist)
+        # A long stand beside a curved section needs clearance at both ends.
+        setback = 36
+        x,y,tx,ty,lx,ly,_ = node
+        while True:
+            corners = [(x+tx*a+lx*side*b,y+ty*a+ly*side*b,0)
+                       for a in (-width/2,width/2) for b in (setback-1,setback+15)]
+            bounds = bbox_gl(corners)
+            lo,hi = bounds["min"],bounds["max"]
+            if not any(lo[0]-12 < px < hi[0]+12 and lo[2]-12 < -py < hi[2]+12 for px,py,*_ in nodes):
+                break
+            setback += 8
+        start = len(verts)
+        for row in range(9):
+            level = 0.7*(row+1)
+            box(node,0,side*(setback+row*1.7),level/2,(width,1.7,level),carbon)
+            for block in range(5):
+                box(node,(block-2)*width/5,side*(setback+row*1.7),level+.14,
+                    (width/5-1.0,0.65,.28),red if (block+row//3)%3 else white)
+        stand = bbox_gl(verts[start:])
+        stand["front_row"] = to_gl((x + lx*side*setback, y + ly*side*setback, 0.26))
+        stand["facing"] = to_gl((-lx*side, -ly*side, 0))
+        stand["width"] = width
+        boxes.append(stand)
+    # Historical oval flyover across the approach to Ascari.
+    node = frame(3460)
+    for side in (-1,1):
+        box(node,0,side*18,3.8,(8,2.4,7.6),carbon)
+    box(node,0,0,8,(9,62,1.0),white)
+    for edge in (-4.2,4.2):
+        box(node,edge,0,9,(.4,62,1.2),carbon)
+    # White edge lines remain visible down the long straights.
+    for i, node in enumerate(nodes):
+        nxt = nodes[(i+1)%len(nodes)]
+        for side in (-1,1):
+            base = len(verts)
+            for x,y,tx,ty,lx,ly,d in (node,nxt):
+                for lateral in (6.73,6.91):
+                    verts.append((x+side*lx*lateral,y+side*ly*lateral,.032))
+                    uvs.append((.35,.40))
+            faces.append(_oriented(verts,[base,base+1,base+3,base+2],(0,0,1)))
+    # Checker stripe and staggered white grid brackets.
+    node = frame(0)
+    for row in range(2):
+        for tile in range(28):
+            box(node,row*.5,(tile-13.5)*.5,.034,(.5,.5,.015),white if (tile+row)%2 else carbon)
+    for slot in range(20):
+        box(node,-8-slot*8,2.8*(-1)**slot,.036,(.15,2.8,.015),white)
+    ob = new_object("monza_venue",verts,faces,"car_body")
+    explicit_uv(ob,uvs)
+    return ob,boxes
 
 
 def build_start_bridge():
@@ -744,8 +869,8 @@ def build_pine_forest(nodes):
     verts, faces = [], []
     rng = random.Random(2024)
     inner_offset = BARRIER_OFFSET + 4.0
-    outer_offset = BARRIER_OFFSET + 28.0
-    spacing = 6.0
+    outer_offset = BARRIER_OFFSET + 65.0
+    spacing = 15.0
 
     n = len(nodes)
     tree_positions = []
@@ -762,7 +887,7 @@ def build_pine_forest(nodes):
                 t = dist_accum / seg_len
                 bx = x + (nx - x) * t
                 by = y + (ny - y) * t
-                off = inner_offset + rng.uniform(0, outer_offset - inner_offset)
+                off = inner_offset + runoff(dist,side) + rng.uniform(0, outer_offset - inner_offset)
                 tx_pos = bx + lx * side * off
                 ty_pos = by + ly * side * off
                 in_grandstand = (-84.0 <= tx_pos <= 84.0 and -29.0 <= ty_pos <= -4.0)
@@ -1011,13 +1136,13 @@ def build_track(nodes):
         j = (i + 1) % n
         faces.append([2 * i, 2 * i + 1, 2 * j + 1, 2 * j])
 
-    # Add paved Pit Lane & Pit Box asphalt apron in front of the pit building (X in [-61, 61], Y in [-59.5, -47.0])
+    # Add paved Pit Lane & Pit Box asphalt apron in front of the pit building
     apron_base = len(verts)
     apron_pts = [
-        (-61.0, -47.0, 0.02),
-        (61.0, -47.0, 0.02),
-        (61.0, -59.5, 0.02),
-        (-61.0, -59.5, 0.02),
+        (-116.0, -47.0, 0.02),
+        (116.0, -47.0, 0.02),
+        (116.0, -59.5, 0.02),
+        (-116.0, -59.5, 0.02),
     ]
     for px, py, pz in apron_pts:
         verts.append((px, py, pz))
@@ -1236,6 +1361,17 @@ def main():
 
     nodes, total = build_nodes()
     objs = {}
+    venue, venue_boxes = build_monza_venue(nodes)
+    venue_path = OUT / "monza_venue.obj"
+    export_obj(venue, venue_path)
+    finalize_mtl(venue_path, "car_body")
+    # Deterministic tile of light Lombardy gravel.
+    rng = random.Random(1922)
+    def gravel_pixel(x,y):
+        shade = rng.uniform(.72,1.18)
+        return tuple(int(c*shade) for c in (177,157,129)) + (255,)
+    _png(OUT / "gravel.png", gravel_pixel)
+    objs["gravel"] = build_gravel(nodes)
     objs["track"] = build_track(nodes)
     objs["curbs"] = build_ribbon(nodes, TRACK_HALF, TRACK_HALF + CURB_WIDTH, 0.03, 8.0, "curbs", "curbs")
     objs["barriers"], barrier_boxes = build_barriers(nodes)
@@ -1279,8 +1415,8 @@ def main():
             "start_line_gl": to_gl((0, -40, 0)),
             "drs_zone_gl": {
                 "detection": to_gl((-120, -40, 0)),
-                "start": to_gl((-82, -40, 0)),
-                "end": to_gl((105, -40, 0)),
+                "start": to_gl((-80, -40, 0)),
+                "end": to_gl((490, -40, 0)),
             },
         },
         "car_start_gl": to_gl((0, -40, 0)),
@@ -1289,11 +1425,8 @@ def main():
         "wheel_centers_gl": {name: to_gl(pos) for name, pos in WHEEL_POSITIONS.items()},
         "wheel_axle_gl": [0.0, 0.0, 1.0],
         "waypoints_gl": waypoints,
-        "pit_box_gl": {
-            "center": [18.0, 0.0, 53.5],
-            "min": [11.0, 0.0, 50.5],
-            "max": [25.0, 4.5, 56.5],
-        },
+        "pit_stations_gl": [[x, 0, 55.5] for x in PIT_STATIONS],
+        "venue_boxes": venue_boxes,
         "aabb": {
             "barriers": merge_boxes(barrier_boxes),
             "barrier_segments": barrier_boxes,
