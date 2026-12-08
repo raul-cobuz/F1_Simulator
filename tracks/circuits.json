@@ -1,0 +1,32 @@
+[
+  {
+    "id": "monza",
+    "name": "Autodromo Nazionale Monza",
+    "event": "ITALIAN GRAND PRIX",
+    "length": 5793,
+    "laps": 53,
+    "scene": "models/f1_circuit",
+    "sharedScenery": [
+      "monza_venue",
+      "monza_signs",
+      "billboards",
+      "trees",
+      "containers",
+      "tower"
+    ],
+    "pineForest": true
+  },
+  {
+    "id": "silverstone",
+    "name": "Silverstone Circuit",
+    "event": "BRITISH GRAND PRIX",
+    "length": 5891,
+    "laps": 52,
+    "drs": [
+      0.18,
+      0.202,
+      0.298
+    ],
+    "scene": "models/circuits/silverstone"
+  }
+]

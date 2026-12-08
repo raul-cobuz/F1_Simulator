@@ -624,9 +624,9 @@ def _catmull(p0, p1, p2, p3, t):
     )
 
 
-def monza_waypoints():
+def circuit_waypoints(outline, lap_length):
     """Project the geographic outline into the pit straight's local metre frame."""
-    coords = json.loads((ROOT / "tracks/monza_lonlat.json").read_text())[:-1]
+    coords = json.loads(outline.read_text())[:-1]
     lon, lat = coords[0]
     east_scale = 111195 * math.cos(math.radians(lat))
     local = [((a-lon)*east_scale, (b-lat)*111195) for a,b in coords]
@@ -646,11 +646,11 @@ def monza_waypoints():
     raw = [_catmull(controls[i-1], p, controls[(i+1)%len(controls)],
                     controls[(i+2)%len(controls)], j/16)
            for i,p in enumerate(controls) for j in range(16)]
-    scale = 5793 / sum(math.dist(p,raw[i-1]) for i,p in enumerate(raw))
+    scale = lap_length / sum(math.dist(p,raw[i-1]) for i,p in enumerate(raw))
     return [(x*scale,y*scale-40) for x,y in controls]
 
 
-WAYPOINTS = monza_waypoints()
+WAYPOINTS = circuit_waypoints(ROOT / "tracks/monza_lonlat.json", 5793)
 PIT_STATIONS = [-63 + i * 14 for i in range(10)]
 
 
@@ -990,6 +990,27 @@ def build_pine_forest(nodes):
     return ob, bbox_gl(verts)
 
 
+def build_front_wing(body_name):
+    verts, faces, uvs = [], [], []
+    UV_CARBON = (0.04, 0.46, 0.04, 0.19)
+    UV_WINGS = (0.06, 0.94, 0.60, 0.76)
+    UV_WING_TIP = (0.02, 0.16, 0.60, 0.76)
+    # 1. Front Wing: main plane + upper cascade flaps + nose pylons + sculpted endplates
+    add_box(verts, faces, (2.78, 0.0, 0.13), (0.48, 1.90, 0.04), uvs=uvs, uv_rect=UV_WINGS)
+    for side in (-1, 1):
+        add_box(verts, faces, (2.60, side * 0.56, 0.18), (0.38, 0.74, 0.04), rot_z=side * 0.08, uvs=uvs, uv_rect=UV_WINGS)
+        add_box(verts, faces, (2.48, side * 0.58, 0.22), (0.28, 0.68, 0.03), rot_z=side * 0.10, uvs=uvs, uv_rect=UV_WING_TIP)
+        # Front wing endplate + footplate
+        add_box(verts, faces, (2.66, side * 0.96, 0.23), (0.64, 0.04, 0.24), uvs=uvs, uv_rect=UV_WING_TIP)
+        add_box(verts, faces, (2.66, side * 0.99, 0.12), (0.62, 0.08, 0.03), uvs=uvs, uv_rect=UV_CARBON)
+        # Nose mounting pylon
+        add_box(verts, faces, (2.64, side * 0.13, 0.20), (0.26, 0.04, 0.12), uvs=uvs, uv_rect=UV_CARBON)
+
+    ob = new_object(body_name + "_front_wing", verts, faces, body_name)
+    explicit_uv(ob, uvs)
+    return ob
+
+
 def build_car_body(name="car_body", material_key="car_body"):
     """Detailed low/mid-poly F1 car with sculpted nose, front wing + endplates, halo, driver helmet,
     sidepods, underfloor + rear diffuser, airbox + shark fin, rear wing + DRS, and rear rain/ERS light."""
@@ -1003,17 +1024,6 @@ def build_car_body(name="car_body", material_key="car_body"):
     UV_HELMET = (0.05, 0.42, 0.80, 0.96)
     UV_VISOR = (0.50, 0.82, 0.80, 0.96)
     UV_RAIN_LED = (0.91, 0.97, 0.91, 0.97)
-
-    # 1. Front Wing: main plane + upper cascade flaps + nose pylons + sculpted endplates
-    add_box(verts, faces, (2.78, 0.0, 0.13), (0.48, 1.90, 0.04), uvs=uvs, uv_rect=UV_WINGS)
-    for side in (-1, 1):
-        add_box(verts, faces, (2.60, side * 0.56, 0.18), (0.38, 0.74, 0.04), rot_z=side * 0.08, uvs=uvs, uv_rect=UV_WINGS)
-        add_box(verts, faces, (2.48, side * 0.58, 0.22), (0.28, 0.68, 0.03), rot_z=side * 0.10, uvs=uvs, uv_rect=UV_WING_TIP)
-        # Front wing endplate + footplate
-        add_box(verts, faces, (2.66, side * 0.96, 0.23), (0.64, 0.04, 0.24), uvs=uvs, uv_rect=UV_WING_TIP)
-        add_box(verts, faces, (2.66, side * 0.99, 0.12), (0.62, 0.08, 0.03), uvs=uvs, uv_rect=UV_CARBON)
-        # Nose mounting pylon
-        add_box(verts, faces, (2.64, side * 0.13, 0.20), (0.26, 0.04, 0.12), uvs=uvs, uv_rect=UV_CARBON)
 
     # 2. Sculpted Nose Cone & Monocoque Chassis (lofted sections from X=2.98 back to X=-0.45)
     add_loft_x(verts, faces, uvs, 2.35, 0.0, 0.34, 0.42, 0.18, 2.98, 0.0, 0.23, 0.22, 0.09, UV_NOSE)
@@ -1086,6 +1096,26 @@ def build_car_body(name="car_body", material_key="car_body"):
 
     ob = new_object(name, verts, faces, material_key)
     explicit_uv(ob, uvs)
+    return ob
+
+
+def build_safety_car():
+    verts, faces, uvs = [], [], []
+    silver, glass, rubber = (.30,.35,.40,.41), (.50,.80,.80,.84), (.06,.10,.08,.12)
+    def shell(x1,z1,w1,h1,x2,z2,w2,h2,uv):
+        add_loft_x(verts,faces,uvs,x1,0,z1,w1,h1,x2,0,z2,w2,h2,uv)
+    shell(-2.2,.52,1.66,.48,-1.45,.62,1.89,.68,silver)
+    shell(-1.45,.62,1.89,.68,1.28,.60,1.90,.61,silver)
+    shell(1.28,.60,1.90,.61,2.24,.49,1.71,.42,silver)
+    shell(-1.50,.90,1.69,.13,-.55,1.13,1.42,.51,glass)
+    shell(-.55,1.13,1.42,.51,.28,1.13,1.37,.51,glass)
+    shell(.28,1.13,1.37,.51,1.12,.87,1.68,.10,glass)
+    for axle in (-1.36,1.36):
+        for side in (-.88,.88):
+            add_cylinder(verts,faces,(axle,side,.34),.34,.23,axis="Y",uvs=uvs,uv_rect=rubber)
+    add_box(verts,faces,(-.15,0,1.44),(.26,1.18,.15),uvs=uvs,uv_rect=(.92,.96,.92,.96))
+    ob = new_object("safety_car",verts,faces,"car_body")
+    explicit_uv(ob,uvs)
     return ob
 
 
@@ -1415,6 +1445,9 @@ def main():
 
     nodes, total = build_nodes()
     objs = {}
+    safety = build_safety_car()
+    export_obj(safety, OUT / "safety_car.obj")
+    finalize_mtl(OUT / "safety_car.obj", "car_body")
     venue, venue_boxes = build_monza_venue(nodes)
     venue_path = OUT / "monza_venue.obj"
     export_obj(venue, venue_path)
@@ -1445,7 +1478,7 @@ def main():
         export_obj(objs[name], OUT / f"{name}.obj")
         finalize_mtl(OUT / f"{name}.obj", mat_key)
     for body_name in CAR_BODY_NAMES:
-        for part in (build_drs_flap(body_name), build_helmet(body_name)):
+        for part in (build_drs_flap(body_name), build_helmet(body_name), build_front_wing(body_name)):
             path = OUT / f"{part.name}.obj"
             export_obj(part, path)
             finalize_mtl(path, body_name)

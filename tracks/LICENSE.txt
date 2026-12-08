@@ -1,6 +1,9 @@
 monza_lonlat.json contains the Monza LineString coordinates from
 https://github.com/bacinger/f1-circuits/blob/master/circuits/it-1922.geojson
 
+silverstone_lonlat.json adapts the Silverstone LineString, rotated to the Hamilton Straight, from
+https://github.com/bacinger/f1-circuits/blob/master/circuits/gb-1948.geojson
+
 Copyright (c) 2019-2025 Tomislav Bacinger
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

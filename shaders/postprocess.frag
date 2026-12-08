@@ -8,6 +8,7 @@ uniform sampler2D sceneTexture;
 uniform sampler2D bloomTexture;
 uniform sampler2D shaftTexture;
 uniform sampler2D depthTexture;
+uniform sampler2D velocityTexture;
 uniform mat4 invViewProjection;
 uniform mat4 prevViewProjection;
 uniform float exposure;
@@ -24,26 +25,28 @@ vec3 acesToneMap(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-// Camera reprojection: static geometry gets a correct screen velocity, moving cars do not.
+// Per-object + camera screen-space velocity from the RG16F velocity buffer.
 vec2 screenVelocity(vec2 uv) {
     float depth = texture(depthTexture, uv).r;
     if (depth >= 0.9999) return vec2(0.0);
-    vec4 w = invViewProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
-    vec4 p = prevViewProjection * vec4(w.xyz / w.w, 1.0);
-    vec2 puv = p.xy / p.w * 0.5 + 0.5;
-    return clamp(uv - puv, vec2(-0.04), vec2(0.04));
+    return clamp(texture(velocityTexture, uv).rg, vec2(-0.045), vec2(0.045));
 }
 
 void main() {
     vec3 scene;
     if (motionBlur > 0.001) {
         vec2 velocity = screenVelocity(vTexCoord) * motionBlur;
-        scene = vec3(0.0);
-        for (int i = 0; i < 6; ++i) {
-            float t = float(i) / 5.0 - 0.5;
-            scene += texture(sceneTexture, vTexCoord + velocity * t).rgb;
+        if (dot(velocity, velocity) > 1e-7) {
+            scene = vec3(0.0);
+            const int SAMPLES = 8;
+            for (int i = 0; i < SAMPLES; ++i) {
+                float t = float(i) / float(SAMPLES - 1) - 0.5;
+                scene += texture(sceneTexture, clamp(vTexCoord + velocity * t, vec2(0.001), vec2(0.999))).rgb;
+            }
+            scene /= float(SAMPLES);
+        } else {
+            scene = texture(sceneTexture, vTexCoord).rgb;
         }
-        scene /= 6.0;
     } else {
         scene = texture(sceneTexture, vTexCoord).rgb;
     }

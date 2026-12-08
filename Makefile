@@ -29,3 +29,8 @@ clean:
 $(OBJ_DIR)/main.o: WeatherDirector.hpp TeamRadio.hpp RaceAudio.hpp
 $(OBJ_DIR)/TeamRadio.o: TeamRadio.hpp
 $(OBJ_DIR)/RaceAudio.o: RaceAudio.hpp third_party/miniaudio.h
+
+$(addprefix $(OBJ_DIR)/,RaceControl.o Session.o Race.o PitStop.o CarPhysics.o UI.o Rendering.o): RaceControl.hpp
+
+# Car and radio state are shared across the application translation units.
+$(patsubst %.cpp,$(OBJ_DIR)/%.o,$(APP_SRCS)): GameTypes.hpp TeamRadio.hpp

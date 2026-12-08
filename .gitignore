@@ -3,6 +3,7 @@ opengl_app
 *.o
 *.blend
 build/
+build-cmake/
 models/f1_circuit/polyhaven_downloads/
 imgui.ini
 

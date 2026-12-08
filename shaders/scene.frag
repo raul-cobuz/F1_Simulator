@@ -4,9 +4,12 @@ in vec3 fPosition;
 in vec3 fNormal;
 in vec2 fTexCoords;
 in vec4 fFragPosLightSpace;
+in vec4 fCurrClip;
+in vec4 fPrevClip;
 
 layout(location = 0) out vec4 fColor;
 layout(location = 1) out vec4 fBrightColor;
+layout(location = 2) out vec2 fVelocity;
 
 uniform vec3 viewPos;
 uniform vec3 ambientColor;
@@ -41,6 +44,7 @@ uniform float fogDensity;
 uniform bool fogEnabled;
 uniform float wetness;
 uniform float parallaxStrength;
+uniform float objectAlpha;
 
 vec3 blinnPhong(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 albedo, vec3 specMask) {
     float diffuse = max(dot(N, L), 0.0);
@@ -145,7 +149,19 @@ void main() {
         color = mix(color, fogColor, fogAmount);
     }
 
-    fColor = vec4(color, 1.0);
+    if (objectAlpha < 0.99) {
+        float rim = pow(1.0 - max(dot(N, V), 0.0), 2.4);
+        color = mix(color, vec3(0.45, 0.80, 1.0), 0.22) + vec3(0.35, 0.75, 1.0) * rim * 0.75;
+    }
+
+    fColor = vec4(color, objectAlpha);
     float brightness = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    fBrightColor = vec4(color * smoothstep(0.8, 1.6, brightness), 1.0);
+    fBrightColor = vec4(color * smoothstep(0.8, 1.6, brightness) * objectAlpha, objectAlpha);
+    if (fCurrClip.w > 1e-5 && fPrevClip.w > 1e-5) {
+        vec2 currUV = (fCurrClip.xy / fCurrClip.w) * 0.5 + 0.5;
+        vec2 prevUV = (fPrevClip.xy / fPrevClip.w) * 0.5 + 0.5;
+        fVelocity = currUV - prevUV;
+    } else {
+        fVelocity = vec2(0.0);
+    }
 }

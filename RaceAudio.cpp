@@ -49,8 +49,12 @@ struct Synth {
         bool switched = frame.driver != next.driver;
         if (switched) gear = 0;
         int previousGear = gear;
-        while (gear < 7 && next.speed > redline[gear] * 0.98f) ++gear;
-        while (gear > 0 && next.speed < redline[gear-1] * 0.88f) --gear;
+        if (next.gear > 0) {
+            gear = std::clamp(next.gear - 1, 0, 7);
+        } else {
+            while (gear < 7 && next.speed > redline[gear] * 0.98f) ++gear;
+            while (gear > 0 && next.speed < redline[gear-1] * 0.88f) --gear;
+        }
         if (!switched && gear == previousGear + 1 && next.throttle > 0.25f) pop = 1;
         if (!switched && frame.throttle - next.throttle > 0.35f && (next.speed > 8 || next.freeRevs > 0.45f)) crackle = 1;
         if (next.radioTone != frame.radioTone) beep = 1;
@@ -60,7 +64,8 @@ struct Synth {
 
     float sample(bool fade) {
         const auto& f = frame;
-        const float targetRpm = std::clamp(3800 + (12000-3800) * std::max(f.freeRevs, f.speed / redline[gear]),3800.f,12000.f);
+        const float fallbackRpm = std::clamp(3800 + (12200-3800) * std::max(f.freeRevs, f.speed / redline[gear]),3800.f,12200.f);
+        const float targetRpm = f.rpm > 100.f ? std::clamp(f.rpm, 3800.f, 12300.f) : fallbackRpm;
         smooth(rpm,targetRpm,0.0014f);
         smooth(load,f.throttle,0.002f);
         smooth(pitch,f.doppler,0.001f);

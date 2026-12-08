@@ -4,7 +4,7 @@
 #include <deque>
 #include <string>
 
-enum class RadioTopic { Sector, Lap, Weather, Crossover, Tyres, Box, PitEntry, PitExit, Report, Count };
+enum class RadioTopic { Sector, Lap, Weather, Crossover, Tyres, Box, PitEntry, PitExit, Report, Strategy, DriverError, BlueFlag, Damage, Count };
 
 class TeamRadio {
 public:

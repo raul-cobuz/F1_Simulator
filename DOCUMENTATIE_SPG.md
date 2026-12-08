@@ -136,10 +136,10 @@ Pipeline-ul complet de randare executat în `renderScene(float dt)` respectă ur
    - **Cele 4 moduri de vizualizare**: `Solid` (`GL_FILL`, tasta `1`), `Wireframe` (`GL_LINE`, tasta `2`), `Point` (`GL_POINT` cu `glPointSize(3.0f)`, tasta `3`) și comutatorul `Flat / Smooth shading` (`4`, care în `scene.frag` calculează normala feței prin `cross(dFdx(fPosition), dFdy(fPosition))`).
 5. **Post-procesare (`postProcess()`)**:
    - **SSR (`ssr.frag`)**: reflexii *screen-space* pe asfaltul umed folosind adâncimea și aproximația Fresnel, modulate de `trackWetness`.
-   - **TAA (`taa.frag`)**: acumulare temporală cu reproiecția camerei și *neighborhood clamping* 3×3.
+   - **TAA (`taa.frag`)**: acumulare temporală cu reproiecție bazată pe *velocity buffer* per-obiect (`hdrVelocityTex`, `GL_RG16F`) cu dilatare 3×3 pe adâncimea cea mai mică (*closest-depth dilation*) și *neighborhood clamping* 3×3.
    - **Volumetric Light Shafts (`volumetric.frag`)**: raymarching în 12 pași la jumătate de rezoluție (`volWidth × volHeight`) prin harta de umbre.
    - **Bloom (`blur.frag`)**: 2 iterații de blur Gaussian separabil ping-pong pe `hdrBrightTex`.
-   - **Compunere finală (`postprocess.frag`)**: combină scena, *motion blur* bazat pe viteza ecranului, *light shafts*, *bloom*, aplică tone mapping **ACES Filmic** și corecție gamma `1/2.2` în framebuffer-ul implicit (`0`).
+   - **Compunere finală (`postprocess.frag`)**: combină scena, *motion blur* direcțional pe 8 eșantioane din *velocity buffer*-ul per-obiect, *light shafts*, *bloom*, aplică tone mapping **ACES Filmic** și corecție gamma `1/2.2` în framebuffer-ul implicit (`0`).
 6. **Interfața Dear ImGui**: desenată peste imaginea finală cu `GL_FILL`.
 
 ---
@@ -166,7 +166,7 @@ Principalele structuri de date definite în `main.cpp` și `Mesh.hpp` sunt:
 
 **Buffere OpenGL principale**:
 - `shadowFBO` + `shadowMap` (`GL_DEPTH_COMPONENT24`, `2048×2048`).
-- `hdrFBO` (`hdrColorTex`, `hdrBrightTex` `GL_RGBA16F`, `hdrDepthTex` `GL_DEPTH_COMPONENT24`), `ssrFBO`, `taaFBO[2]`, `volFBO`, `blurFBO[2]`, `quadVAO/quadVBO`.
+- `hdrFBO` (`hdrColorTex`, `hdrBrightTex` `GL_RGBA16F`, `hdrVelocityTex` `GL_RG16F`, `hdrDepthTex` `GL_DEPTH_COMPONENT24`), `ssrFBO`, `taaFBO[2]`, `volFBO`, `blurFBO[2]`, `quadVAO/quadVBO`.
 - Forward+ SSBOs (`binding = 4..7`): `lightPosSSBO`, `lightColorSSBO`, `tileCountSSBO`, `tileIndexSSBO`.
 - GPU Culling SSBOs (`binding = 0..2` în `cull.comp`): `pineAllInstanceVBO`, `pineVisibleVBO`, `pineDrawArgs` (`GL_DRAW_INDIRECT_BUFFER`).
 - `rainVAO/VBO`, `rainParticleVAO/VBO`, `skyboxVAO/VBO`.
@@ -267,7 +267,6 @@ Separarea clară a spațiilor de culoare (`GL_SRGB8_ALPHA8` pentru texturile de 
 - **Sistem audio 3D dinamic** (ex. folosind `miniaudio` [15] sau `OpenAL`): sintetizarea turației motorului V6 turbo-hibrid în funcție de viteză, sunet de pistoale pneumatice la Pit Stop, sunet de ploaie și coliziuni spațializate.
 - **Vedere cockpit (First-Person Helmet Cam)** și volan funcțional cu telemetrie integrată.
 - **Sistem de cronometrare pe tururi (*Lap Timer*) și clasament live** în panoul ImGui cu detecția trecerii liniei de start/finish și penalizări la depășirea limitei pistei.
-- **Velocity buffer per-obiect** pentru TAA și Motion Blur, eliminând complet *ghosting*-ul la viteze mari ale monoposturilor AI.
 
 ---
 

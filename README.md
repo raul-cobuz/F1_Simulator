@@ -1,10 +1,14 @@
-# Monza — Simulator 3D OpenGL
+# Monza și Silverstone — Simulator 3D OpenGL
+
+Alege circuitul din meniul **Circuit** înainte de Grand Prix sau Free Practice. Monza are 5,793 km și 53 de tururi pentru cursa completă, iar Silverstone are 5,891 km și 52 de tururi.
+
+Pentru un circuit nou, adaugă o intrare după modelul Silverstone în `tracks/circuits.json` și conturul în `tracks/<id>_lonlat.json`. Folosește perechi longitudine/latitudine în sensul cursei, începând pe linia de start, cu primul punct repetat la final. Generatorul aliniază prima porțiune dreaptă cu boxele comune. Cele trei valori `drs` sunt fracțiuni de tur pentru detecție, activare și final. Rulează `python3 generate_circuit.py <id>` și include directorul generat în proiect.
 
 Simulator 3D interactiv de Formula 1 pe timp de noapte, dezvoltat în **C++17** și **OpenGL Core Profile (4.1 / 4.3)**, cu circuit generat pe spline-uri Catmull-Rom, adversari AI competitivi, sistem de Pit Stop cu mecanici animați și pipeline modern de iluminare și post-procesare în timp real.
 
 ## Startul cursei
 
-Alege pilotul (grila completă F1 2026: 20 de piloți / 10 echipe), distanța cursei (5, 10, 20 sau 53 de tururi — cursă completă Monza), anvelopele de start, camera și modul de ambreiaj, apoi **START GRAND PRIX**. Pe grilă, dozează `W` pentru a menține turația în zona optimă (9.400–11.000 RPM) pe bara LED; turația prea mică îneacă pornirea, iar turația prea mare provoacă patinaj. Cele cinci lumini roșii se aprind succesiv cu semnal sonor și se sting simultan după o pauză aleatorie. Poți lăsa ambreiajul pe automat sau poți ține `Ctrl stânga` pe grilă și să-l eliberezi după stingerea luminilor (eliberarea prematură aduce penalizare de +5s pentru *Jump Start*). `V` schimbă camera inclusiv pe grilă, iar `F2` revine la meniul de start. **Free Practice** păstrează explorarea liberă și toate modurile de cameră.
+Alege pilotul (grila completă F1 2026: 20 de piloți / 10 echipe), distanța cursei (5, 10, 20 de tururi sau distanța completă a circuitului), anvelopele de start, camera și modul de ambreiaj, apoi **START GRAND PRIX** pentru a selecta modul de alcătuire a grilei: **Basic Grid Order** (ordine implicită P1–P20), **One-Shot Qualifying** (1 tur lansat pe circuit liber, cu ceilalți 19 piloți simulați ca *ghost cars* translucide fără coliziune) sau **Knockout Qualifying Q1 / Q2 / Q3** (3 etape eliminatorii a câte 1 tur lansat, ca în Formula 1: Q1 elimină ultimele 5, Q2 elimină următoarele 5, Q3 Top 10 pentru Pole Position). Pe grilă, dozează `W` pentru a menține turația în zona optimă (9.400–11.000 RPM) pe bara LED; turația prea mică îneacă pornirea, iar turația prea mare provoacă patinaj. Cele cinci lumini roșii se aprind succesiv cu semnal sonor și se sting simultan după o pauză aleatorie. Poți lăsa ambreiajul pe automat sau poți ține `Ctrl stânga` pe grilă și să-l eliberezi după stingerea luminilor (eliberarea prematură aduce penalizare de +5s pentru *Jump Start*). `V` schimbă camera inclusiv pe grilă, `R` reia turul de calificări, iar `F2` revine la meniul de start. **Free Practice** păstrează explorarea liberă și toate modurile de cameră.
 
 ## Funcționalități principale
 
@@ -83,3 +87,23 @@ Zona DRS de pe linia dreaptă principală traversează Start/Finish și se confi
 Panoul **Tire telemetry** arată temperatura suprafeței și a miezului pentru fiecare roată, contactul cu pista și starea pneului. În **Dynamic Racing Line**, verde înseamnă accelerație, galben ridicarea accelerației, iar roșu frânare. Recomandarea ține cont de viteza și aderența curente.
 
 Pentru detalii tehnice complete (arhitectură, algoritmi, structuri de date și model grafic), consultați [DOCUMENTATIE_SPG.md](DOCUMENTATIE_SPG.md).
+
+## Grand Prix race control
+
+A persistent stopped or off-track car triggers a virtual safety car. Multiple incidents or a longer obstruction deploy the physical safety car. Follow its single-file queue and the target speed in the HUD. The VSC delta is measured against a 24 m/s reference after a three-second braking allowance. Pit entry closes for the first ten seconds of SC deployment. Cars already committed can complete their stops.
+
+Race Control calls the safety car in after the incident clears. The field returns to green as the safety car reaches the pit straight. A prolonged obstruction can suspend the race. After eight seconds the field reforms in race order for the five-light restart. The interrupted lap is restarted, with tyre condition and pending penalties retained.
+
+Blue flags warn a driver when a car about to lap them is within 80 m. AI backmarkers ease off. Three separate four-wheel track-limit excursions incur five seconds. Passing a running car under caution or entering a closed pit lane also incurs five seconds. These are simulator thresholds. For a live demonstration, open **Race director** in the control panel during a Grand Prix.
+
+### AI race strategy
+
+At pit entry, an AI chasing a nearby rival on worn tyres can stop early for an undercut if its projected rejoin is clear. If the rival pits first and the chasing car still has usable tyres, it can extend for one lap and box on the next pass. Weather crossovers and damaged tyres take priority. The team weighs standing water against the next 30 seconds of forecast, and chooses a dry compound according to the distance remaining.
+
+Blue-flagged AI cancels attacks and defence, then lifts on a straight while leaving space for the pass. Wet conditions, worn tyres and close battles increase the chance of a missed apex and a brief loss of speed. Team Radio reports nearby strategy calls and mistakes as they happen.
+
+### Collision damage
+
+The speed into a contact and its location determine damage. A nose-first impact can tear off the front wing. Floor damage reduces downforce at speed and increases drag. A hit near a wheel damages that tyre and can puncture it. A punctured car loses grip, slows down and can limp to the pits. Check **Tire telemetry** for wing, floor and individual tyre condition.
+
+A tyre change clears punctures. Replacing a damaged front wing adds four seconds to the stop. Floor damage lasts for the session. Race control monitors slow punctured cars on the circuit and can escalate a persistent obstruction through the existing caution system.
