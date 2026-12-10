@@ -134,7 +134,7 @@ void selectCircuit(int index) {
     initDrsZone();
     initTrackLights();
     sceneAssets.clear();
-    for (const char* name : {"track", "curbs", "barriers", "gravel", "light_poles"})
+    for (const char* name : {"track", "curbs", "barriers", "gravel", "light_poles", "billboards"})
         sceneAssets.push_back(loadFrom(circuit.directory, name));
     for (const char* name : {"ground", "pit_building", "grandstand", "start_bridge"})
         addAsset(name);

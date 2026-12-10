@@ -78,6 +78,36 @@ int main() {
     float coastingLeft = car.fuelKg;
     check(fullThrottleLeft < coastingLeft && fullThrottleLeft < 10.0f, "full throttle burns more fuel than coasting");
 
+    // Exercise direction changes through the same inputs as player driving.
+    phase = SessionPhase::Qualifying;
+    carsMoving = true;
+    CarState& driver = cars[0];
+    driver.manual = true;
+    driver.speed = 0.0f;
+    fitTires(driver, 0, true);
+
+    gearboxMode = GearboxMode::Automatic;
+    pressedKeys[GLFW_KEY_S] = GL_TRUE;
+    for (int step = 0; step < 120; ++step) updateManualCar(driver, FIXED_DT);
+    check(driver.gear == -1 && driver.speed < -2.0f, "holding S engages automatic reverse");
+
+    pressedKeys[GLFW_KEY_S] = GL_FALSE;
+    pressedKeys[GLFW_KEY_W] = GL_TRUE;
+    float reverseSpeed = driver.speed;
+    updateManualCar(driver, FIXED_DT);
+    check(driver.gear == -1 && driver.speed > reverseSpeed,
+          "W brakes while the automatic car is still reversing");
+    for (int step = 0; step < 120; ++step) updateManualCar(driver, FIXED_DT);
+    check(driver.gear >= 1 && driver.speed > 2.0f, "holding W resumes forward driving without a reset");
+
+    gearboxMode = GearboxMode::Manual;
+    driver.gear = -1;
+    driver.speed = 0.0f;
+    driver.velocity = glm::vec3(0.0f);
+    for (int step = 0; step < 60; ++step) updateManualCar(driver, FIXED_DT);
+    check(driver.gear == -1 && driver.speed < -2.0f, "W still drives in manually selected reverse");
+    pressedKeys[GLFW_KEY_W] = GL_FALSE;
+
     if (failures == 0) {
         std::printf("All powertrain and fuel unit tests passed.\n");
     }

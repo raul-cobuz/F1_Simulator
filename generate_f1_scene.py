@@ -752,16 +752,14 @@ def build_barriers(nodes):
         base = len(verts)
         for x, y, tx, ty, lx, ly, dist in nodes:
             offset = BARRIER_OFFSET + runoff(dist,side)
+            # Route the outer wall around the garages and taper it back to the straight.
+            if side == -1 and abs(y + 40) < 3 and abs(x) < 145:
+                offset = max(offset, 10 + 32 * min(1, (145 - abs(x)) / 40))
             for off in (side * (offset - 0.2), side * (offset + 0.2)):
                 verts.append((x + lx * off, y + ly * off, 0.0))
                 verts.append((x + lx * off, y + ly * off, WALL_HEIGHT))
         for i in range(n):
             j = (i + 1) % n
-            mx = 0.5 * (nodes[i][0] + nodes[j][0])
-            my = 0.5 * (nodes[i][1] + nodes[j][1])
-            # Open the outer barrier in front of the pit building so cars can enter the Pit Lane & Pit Box
-            if side == -1 and abs(my + 40) < 2 and -115 <= mx <= 115:
-                continue
             i0, j0 = base + 4 * i, base + 4 * j
             ib_i, it_i, ob_i, ot_i = i0, i0 + 1, i0 + 2, i0 + 3
             ib_j, it_j, ob_j, ot_j = j0, j0 + 1, j0 + 2, j0 + 3
@@ -772,11 +770,18 @@ def build_barriers(nodes):
             lo,hi = segment_box["min"],segment_box["max"]
             if any(math.hypot(max(lo[0]-px,0,px-hi[0]),max(lo[2]+py,0,-py-hi[2])) < 7.4
                    for px,py,*_ in nodes):
-                continue
+                # Narrow boxes follow the diagonal wall without cutting across the bend.
+                previous = verts[i0:i0+4]
+                for step in range(1, 9):
+                    end = [tuple(a + (b-a)*step/8 for a,b in zip(v,w))
+                           for v,w in zip(verts[i0:i0+4], verts[j0:j0+4])]
+                    boxes.append(bbox_gl(previous + end))
+                    previous = end
+            else:
+                boxes.append(segment_box)
             faces.append(_oriented(verts, [ib_i, ib_j, it_j, it_i], (-side * lx, -side * ly, 0)))
             faces.append(_oriented(verts, [ob_i, ob_j, ot_j, ot_i], (side * lx, side * ly, 0)))
             faces.append(_oriented(verts, [it_i, it_j, ot_j, ot_i], (0, 0, 1)))
-            boxes.append(segment_box)
 
     ob = new_object("barriers", verts, faces, "barriers")
     box_uv(ob, 4.0)

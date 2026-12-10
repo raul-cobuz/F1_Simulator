@@ -2,7 +2,40 @@
 import argparse
 import json
 import os
+import math
+import generate_extra_assets as extras
 import generate_f1_scene as scene
+
+def build_billboards(nodes, output, shared, obstacles):
+    verts, faces, uvs, boxes = [], [], [], []
+    for index in range(32):
+        x,y,tx,ty,lx,ly,dist = nodes[index * len(nodes) // 32]
+        side = 1 if index % 2 else -1
+        offset = side * (scene.BARRIER_OFFSET + scene.runoff(dist, side) + 10)
+        bx, bz = x + lx * offset, -(y + ly * offset)
+        start = len(verts)
+        geometry, polygons, mapping = [], [], []
+        extras.add_realistic_billboard(geometry, polygons, mapping, bx, bz,
+                                      math.atan2(-side*lx, side*ly), 10, 4, 2.4,
+                                      index % 2, index // 2 % 4)
+        box = extras.bbox_from_verts(geometry)
+        if any(all(box["min"][k] <= other["max"][k] and other["min"][k] <= box["max"][k]
+                   for k in (0,2)) for other in obstacles):
+            continue
+        if any(box["min"][0]-9 <= px <= box["max"][0]+9 and
+               box["min"][2]-9 <= -py <= box["max"][2]+9 for px,py,*_ in nodes):
+            continue
+        verts.extend(geometry)
+        uvs.extend(mapping)
+        faces.extend([[v + start for v in face] for face in polygons])
+        boxes.append(box)
+    extras.write_obj("billboards", verts, faces, "billboards", uvs, output)
+    prefix = os.path.relpath(shared, output) + "/"
+    material = (shared / "billboards.mtl").read_text()
+    (output / "billboards.mtl").write_text(material.replace("map_Kd ", "map_Kd " + prefix)
+                                           .replace("map_Ks ", "map_Ks " + prefix))
+    return boxes
+
 
 def generate(circuit):
     shared = scene.ROOT / "models/f1_circuit"
@@ -30,6 +63,8 @@ def generate(circuit):
     coords.pop("venue_boxes", None)
     coords["aabb"] = {k:v for k,v in coords["aabb"].items() if k in
                       ("pit_building","grandstand","start_bridge","start_bridge_pillars","crowd")}
+    obstacles = boxes + [coords["aabb"][key] for key in ("pit_building", "grandstand", "start_bridge")]
+    coords["aabb"]["billboard_segments"] = build_billboards(nodes, output, shared, obstacles)
     coords["aabb"]["barrier_segments"] = boxes
     coords["waypoints_gl"] = [scene.to_gl((x,y,0)) for x,y in scene.WAYPOINTS]
     coords["light_heads_gl"] = heads

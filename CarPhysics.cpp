@@ -857,7 +857,10 @@ void updateManualCar(CarState& state, float dt) {
     float appliedThrottle = 0.0f;
 
     if (wDown && !sDown) {
-        if (state.gear == -1) {
+        if (forwardSpeed < 0.0f && (gearboxMode == GearboxMode::Automatic || state.gear >= 1)) {
+            // Brake the backward motion so the automatic gearbox can select first.
+            forwardSpeed = std::min(0.0f, forwardSpeed + brakeCapacity * dt);
+        } else if (state.gear == -1) {
             // Manual reverse drive with W while Reverse gear is engaged.
             if (forwardSpeed > 0.3f) {
                 forwardSpeed = std::max(0.0f, forwardSpeed - brakeCapacity * dt);
@@ -870,8 +873,6 @@ void updateManualCar(CarState& state, float dt) {
             appliedThrottle = hasFuel ? 0.45f : 0.0f;
             float coastLoss = (DRIVE_DRAG * 0.45f + drag) * dt;
             forwardSpeed = std::abs(forwardSpeed) <= coastLoss ? 0.0f : forwardSpeed - std::copysign(coastLoss, forwardSpeed);
-        } else if (forwardSpeed < 0.0f) {
-            forwardSpeed = std::min(0.0f, forwardSpeed + brakeCapacity * dt);
         } else {
             float launchProgress = (phase == SessionPhase::Racing && launchEvaluated && raceTime >= launchTime && raceTime - launchTime < 1.6)
                 ? static_cast<float>((raceTime - launchTime) / 1.6) : 1.0f;
