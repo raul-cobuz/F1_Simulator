@@ -1,12 +1,25 @@
 # Monza, Silverstone și Monaco — Simulator 3D OpenGL
 
+## Rulare la predare
+
+Extrage arhiva potrivită și pornește aplicația direct. Este necesar un driver video cu suport pentru OpenGL 4.1.
+
+| Sistem | Arhivă | Aplicație |
+|---|---|---|
+| Windows 10 sau 11, x64 | [Simulator-Windows-x64.zip](Simulator-Windows-x64.zip) | `F1 Simulator/opengl_app.exe` |
+| macOS 11+, Intel și Apple Silicon | [Simulator-macOS-Universal.zip](Simulator-macOS-Universal.zip) | `F1 Simulator.app` |
+| Linux x86-64 | [Simulator-Linux-x86_64.tar.gz](Simulator-Linux-x86_64.tar.gz) | `Simulator/opengl_app` |
+
+Păstrează dosarul extras complet. Pachetul macOS are semnătură ad-hoc. Dacă Gatekeeper blochează prima deschidere, urmează pașii pentru aplicații nenotarizate. [Instrucțiuni Apple](https://support.apple.com/en-us/102445)
+
+
 Alege circuitul din meniul **Circuit** înainte de Grand Prix sau Free Practice. Monza are 5,793 km și 53 de tururi pentru cursa completă, Silverstone are 5,891 km și 52 de tururi, iar Monaco are 3,337 km și 78 de tururi.
 
 La [Monaco](tracks/monaco_preview.jpg), apasă **T** de două ori de la ora inițială pentru a vedea portul la prânz. Conturul stradal provine din [f1-circuits](tracks/LICENSE.txt). Panta, tribunele și clădirile sunt aproximări procedurale, iar linia boxelor este adaptată la geometria comună a simulatorului. Pentru regenerare folosește Python 3 cu NumPy, Pillow și fontul DejaVu Sans Bold, apoi rulează `python3 generate_circuit.py monaco`.
 
 Pentru un circuit nou, adaugă o intrare după modelul Silverstone în `tracks/circuits.json` și conturul în `tracks/<id>_lonlat.json`. Folosește perechi longitudine/latitudine în sensul cursei, începând pe linia de start, cu primul punct repetat la final. Generatorul aliniază prima porțiune dreaptă cu boxele comune. Cele trei valori `drs` sunt fracțiuni de tur pentru detecție, activare și final. Rulează `python3 generate_circuit.py <id>` și include directorul generat în proiect.
 
-Simulator 3D interactiv de Formula 1 pe timp de noapte, dezvoltat în **C++17** și **OpenGL Core Profile (4.1 / 4.3)**, cu circuit generat pe spline-uri Catmull-Rom, adversari AI competitivi, sistem de Pit Stop cu mecanici animați și pipeline modern de iluminare și post-procesare în timp real.
+Simulator 3D interactiv de Formula 1 pe timp de noapte, dezvoltat în **C++17** și **OpenGL 4.1 Core Profile**, cu circuit generat pe spline-uri Catmull-Rom, adversari AI competitivi, sistem de Pit Stop cu mecanici animați și pipeline modern de iluminare și post-procesare în timp real.
 
 ## Startul cursei
 
@@ -25,7 +38,7 @@ Alege pilotul (grila completă F1 2026: 20 de piloți / 10 echipe), distanța cu
 - **Grafică și efecte în timp real**:
   - Iluminare **Blinn-Phong** cu **Forward+ tiled lighting** (127 lumini punctiforme), lumină direcțională (lună/soare) cu **Shadow Mapping PCF 3×3**, și far spot.
   - Pipeline **HDR** cu **Bloom** (ping-pong Gaussian blur), tone mapping **ACES Filmic**, **SSR** pe asfalt umed, **TAA**, **Volumetric Light Shafts**, **Motion Blur**, **Parallax Mapping**, ciclu zi–noapte, ploaie cu vânt și spray de la roți.
-  - **GPU Frustum Culling** prin compute shader (`shaders/cull.comp`) + `glDrawElementsInstancedIndirect`.
+  - Selecția pinilor din câmpul vizual pe CPU și desenare instanțiată cu `glDrawElementsInstanced`.
   - Interfață de control în timp real cu **Dear ImGui** (`H`).
 
 ## Dependențe (Linux)

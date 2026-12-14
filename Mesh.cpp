@@ -34,15 +34,11 @@ namespace gps {
 
 	/* Mesh drawing function - also applies associated textures */
 	void Mesh::Draw(gps::Shader shader) {
-		drawInternal(shader, false);
+		drawInternal(shader, -1);
 	}
 
-	void Mesh::DrawInstanced(gps::Shader shader) {
-		drawInternal(shader, true);
-	}
-
-	void Mesh::DrawInstancedIndirect(gps::Shader shader) {
-		drawInternal(shader, true, true);
+	void Mesh::DrawInstanced(gps::Shader shader, GLsizei count) {
+		drawInternal(shader, count < 0 ? instanceCount : count);
 	}
 
 	void Mesh::SetInstanceBuffer(GLuint vbo) {
@@ -77,7 +73,7 @@ namespace gps {
 		glBindVertexArray(0);
 	}
 
-	void Mesh::drawInternal(gps::Shader shader, bool instanced, bool indirect) {
+	void Mesh::drawInternal(gps::Shader shader, GLsizei count) {
 
 		shader.useShaderProgram();
 
@@ -110,10 +106,8 @@ namespace gps {
 		}
 
 		glBindVertexArray(this->buffers.VAO);
-		if (indirect) {
-			glDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, 0);
-		} else if (instanced) {
-			glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)this->indices.size(), GL_UNSIGNED_INT, 0, instanceCount);
+		if (count >= 0) {
+			glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)this->indices.size(), GL_UNSIGNED_INT, 0, count);
 		} else {
 			glDrawElements(GL_TRIANGLES, (GLsizei)this->indices.size(), GL_UNSIGNED_INT, 0);
 		}

@@ -11,7 +11,13 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 find_package(OpenGL REQUIRED)
-find_package(GLEW REQUIRED)
+if(NOT APPLE)
+    if(WIN32)
+        set(GLEW_USE_STATIC_LIBS TRUE)
+        add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    find_package(GLEW REQUIRED)
+endif()
 find_package(glfw3 REQUIRED)
 find_package(glm CONFIG QUIET)
 find_package(Threads REQUIRED)
@@ -61,15 +67,24 @@ target_link_libraries(game_core
     PUBLIC
         imgui
         glfw
-        GLEW::GLEW
         OpenGL::GL
         glm::glm
         Threads::Threads
         ${CMAKE_DL_LIBS}
-        m
 )
 
-add_executable(opengl_app main.cpp)
+if(NOT APPLE)
+    target_link_libraries(game_core PUBLIC GLEW::GLEW)
+endif()
+
+if(APPLE)
+    add_executable(opengl_app MACOSX_BUNDLE main.cpp)
+    set_target_properties(opengl_app PROPERTIES OUTPUT_NAME "F1 Simulator"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.f1simulator.game"
+        MACOSX_BUNDLE_BUNDLE_NAME "F1 Simulator")
+else()
+    add_executable(opengl_app main.cpp)
+endif()
 target_link_libraries(opengl_app PRIVATE game_core)
 
 include(CTest)
@@ -101,9 +116,15 @@ if(BUILD_TESTING)
 endif()
 
 # Keep the release executable and its runtime assets together after extraction.
-install(TARGETS opengl_app RUNTIME DESTINATION .)
-install(DIRECTORY models tracks shaders audio DESTINATION .
-        PATTERN "polyhaven_downloads" EXCLUDE PATTERN "teapot" EXCLUDE)
+install(TARGETS opengl_app RUNTIME DESTINATION . BUNDLE DESTINATION .)
+if(APPLE)
+    set(asset_directory "F1 Simulator.app/Contents/Resources")
+else()
+    set(asset_directory ".")
+endif()
+install(DIRECTORY models tracks shaders audio DESTINATION "${asset_directory}"
+        PATTERN "polyhaven_downloads" EXCLUDE PATTERN "teapot" EXCLUDE
+        PATTERN "monaco_preview.jpg" EXCLUDE)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_target_properties(opengl_app PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
     install(FILES "$<TARGET_FILE:glfw>" DESTINATION lib RENAME "$<TARGET_SONAME_FILE_NAME:glfw>")

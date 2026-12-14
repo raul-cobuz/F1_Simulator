@@ -223,32 +223,16 @@ GLint prevUnjitteredVPLoc = -1;
 GLint depthUseInstancingLoc = -1;
 std::vector<glm::mat4> pineInstances;
 
-// Forward+ lighting: per-tile light lists built on the CPU, read from SSBOs in scene.frag.
 bool trackLightsEnabled = true;
 std::vector<PointLight> trackLights;
 std::vector<glm::vec4> lightPosRadius;
 std::vector<glm::vec4> lightColorIntensity;
 std::vector<int> tileCounts(LIGHT_TILE_X * LIGHT_TILE_Y, 0);
 std::vector<int> tileIndices(LIGHT_TILE_X * LIGHT_TILE_Y * MAX_TILE_LIGHTS, 0);
-GLuint lightPosSSBO = 0;
-GLuint lightColorSSBO = 0;
-GLuint tileCountSSBO = 0;
-GLuint tileIndexSSBO = 0;
 GLint sceneTileGridLoc = -1;
 GLint sceneTilePixelSizeLoc = -1;
 
-// GPU-driven pine culling.
-gps::Shader cullShader;
-GLuint pineAllInstanceVBO = 0;
-GLuint pineVisibleVBO = 0;
-GLuint pineDrawArgs = 0;
-GLsizei pineCullCount = 0;
-GLint cullViewProjectionLoc = -1;
-GLint cullInstanceCountLoc = -1;
-GLint cullSphereCenterLoc = -1;
-GLint cullSphereRadiusLoc = -1;
 int visiblePineCount = 0;
-float pineCountTimer = 0.0f;
 
 GLuint rainVAO = 0;
 GLuint rainVBO = 0;

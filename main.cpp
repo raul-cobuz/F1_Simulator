@@ -9,23 +9,66 @@
 #include <filesystem>
 #include <iostream>
 
-int main(int argc, const char * argv[]) {
-    try {
-        namespace fs = std::filesystem;
-#ifdef __linux__
-        const fs::path executable = fs::canonical("/proc/self/exe");
-#else
-        const fs::path executable = fs::canonical(argv[0]);
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
-        fs::path resources = executable.parent_path();
-        // An in-tree CMake build places its executable one level below the assets.
-        if (!fs::is_regular_file(resources / "tracks/circuits.json"))
-            resources = resources.parent_path();
-        if (!fs::is_regular_file(resources / "tracks/circuits.json")) {
-            std::cerr << "Lipsesc resursele. Extrage intregul pachet inainte de pornire.\n";
-            return EXIT_FAILURE;
+
+namespace {
+namespace fs = std::filesystem;
+
+#ifdef _WIN32
+fs::path executablePath() {
+    std::wstring path(512, L'\0');
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (!length) throw std::runtime_error("Could not locate the executable");
+        if (length < path.size()) return fs::path(path.substr(0, length));
+        path.resize(path.size() * 2);
+    }
+}
+#elif defined(__APPLE__)
+fs::path executablePath() {
+    uint32_t length = 0;
+    _NSGetExecutablePath(nullptr, &length);
+    std::vector<char> path(length);
+    if (_NSGetExecutablePath(path.data(), &length) != 0)
+        throw std::runtime_error("Could not locate the executable");
+    return fs::canonical(path.data());
+}
+#else
+fs::path executablePath() {
+    return fs::canonical("/proc/self/exe");
+}
+#endif
+
+void locateResources() {
+    const fs::path directory = executablePath().parent_path();
+    const auto hasAssets = [](const fs::path& root) {
+        return fs::is_regular_file(root / "tracks/circuits.json");
+    };
+#ifdef __APPLE__
+    const fs::path bundleResources = directory.parent_path() / "Resources";
+    if (hasAssets(bundleResources)) {
+        fs::current_path(bundleResources);
+        return;
+    }
+#endif
+    // Build directories in the checkout may sit one level below the assets.
+    for (const auto& candidate : {directory, directory.parent_path()}) {
+        if (hasAssets(candidate)) {
+            fs::current_path(candidate);
+            return;
         }
-        fs::current_path(resources);
+    }
+    throw std::runtime_error("Game assets missing. Extract the full simulator package before launching.");
+}
+}
+
+int main() {
+    try {
+        locateResources();
         initOpenGLWindow();
         initOpenGLState();
         initShaders();
@@ -45,6 +88,9 @@ int main(int argc, const char * argv[]) {
         audioReady = RaceAudio::start();
     } catch (const std::exception& e) {
         std::cerr << e.what() << std::endl;
+#ifdef _WIN32
+        MessageBoxA(nullptr, e.what(), "F1 Simulator", MB_OK | MB_ICONERROR);
+#endif
         cleanup();
         return EXIT_FAILURE;
     }

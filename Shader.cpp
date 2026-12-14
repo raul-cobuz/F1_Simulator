@@ -7,6 +7,7 @@
 //
 
 #include "Shader.hpp"
+#include <stdexcept>
 
 namespace gps {
     std::string Shader::readShaderFile(std::string fileName) {
@@ -16,6 +17,7 @@ namespace gps {
         
         //open shader file
         shaderFile.open(fileName);
+        if (!shaderFile) throw std::runtime_error("Missing shader " + fileName);
         
         std::stringstream shaderStringStream;
         
@@ -41,7 +43,7 @@ namespace gps {
         if(!success) {
 
             glGetShaderInfoLog(shaderId, 512, NULL, infoLog);
-            std::cout << "Shader compilation error\n" << infoLog << std::endl;
+            throw std::runtime_error(std::string("Shader compilation error: ") + infoLog);
         }
     }
     
@@ -53,8 +55,8 @@ namespace gps {
         //check linking info
         glGetProgramiv(shaderProgramId, GL_LINK_STATUS, &success);
         if(!success) {
-            glGetProgramInfoLog(shaderProgram, 512, NULL, infoLog);
-            std::cout << "Shader linking error\n" << infoLog << std::endl;
+            glGetProgramInfoLog(shaderProgramId, 512, NULL, infoLog);
+            throw std::runtime_error(std::string("Shader linking error: ") + infoLog);
         }
     }
     
@@ -91,22 +93,6 @@ namespace gps {
         shaderLinkLog(this->shaderProgram);
     }
     
-    void Shader::loadComputeShader(std::string computeShaderFileName) {
-
-        std::string c = readShaderFile(computeShaderFileName);
-        const GLchar* computeShaderString = c.c_str();
-        GLuint computeShader = glCreateShader(GL_COMPUTE_SHADER);
-        glShaderSource(computeShader, 1, &computeShaderString, NULL);
-        glCompileShader(computeShader);
-        shaderCompileLog(computeShader);
-
-        this->shaderProgram = glCreateProgram();
-        glAttachShader(this->shaderProgram, computeShader);
-        glLinkProgram(this->shaderProgram);
-        glDeleteShader(computeShader);
-        shaderLinkLog(this->shaderProgram);
-    }
-
     void Shader::useShaderProgram() {
 
         glUseProgram(this->shaderProgram);

@@ -21,13 +21,11 @@ namespace gps {
 
 		void Draw(gps::Shader shaderProgram);
 
-		void DrawInstanced(gps::Shader shaderProgram);
-		void DrawInstancedIndirect(gps::Shader shaderProgram);
+		void DrawInstanced(gps::Shader shaderProgram, GLsizei count = -1);
 
 		void SetupInstances(const std::vector<glm::mat4>& transforms);
 		void SetInstanceBuffer(GLuint vbo);
 		GLuint GetInstanceBuffer();
-		GLsizei GetIndexCount();
 
     private:
 		// Component meshes - group of objects

@@ -10,13 +10,16 @@ namespace gps {
 
     void Window::Create(int width, int height, const char *title) {
         glfwSetErrorCallback(glfwErrorCallback);
+#ifdef __APPLE__
+        glfwInitHint(GLFW_COCOA_CHDIR_RESOURCES, GLFW_FALSE);
+#endif
         if (!glfwInit()) {
             throw std::runtime_error("Could not start GLFW3!");
         }
 
         //window hints
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
         glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
@@ -41,7 +44,10 @@ namespace gps {
 #if not defined (__APPLE__)
         // start GLEW extension handler
         glewExperimental = GL_TRUE;
-        glewInit();
+        if (glewInit() != GLEW_OK) {
+            Delete();
+            throw std::runtime_error("Could not initialize the OpenGL loader");
+        }
 #endif
 
         // get version info

@@ -54,18 +54,10 @@ namespace gps {
 	}
 
 	// Draw each mesh once per instance using the instance buffers
-	void Model3D::DrawInstanced(gps::Shader shaderProgram) {
+	void Model3D::DrawInstanced(gps::Shader shaderProgram, GLsizei count) {
 
 		for (int i = 0; i < meshes.size(); i++)
-			meshes[i].DrawInstanced(shaderProgram);
-	}
-
-	// shortcut: one indirect command is reused for every mesh (pine_tree is single-mesh);
-	// split command buffers per mesh if a multi-mesh model needs GPU culling.
-	void Model3D::DrawInstancedIndirect(gps::Shader shaderProgram) {
-
-		for (int i = 0; i < meshes.size(); i++)
-			meshes[i].DrawInstancedIndirect(shaderProgram);
+			meshes[i].DrawInstanced(shaderProgram, count);
 	}
 
 	void Model3D::SetInstanceBuffer(GLuint vbo) {
@@ -77,11 +69,6 @@ namespace gps {
 	GLuint Model3D::GetInstanceBuffer() {
 
 		return meshes.empty() ? 0 : meshes[0].getBuffers().instanceVBO;
-	}
-
-	GLsizei Model3D::GetIndexCount() {
-
-		return meshes.empty() ? 0 : meshes[0].GetIndexCount();
 	}
 
 	void Model3D::SetupInstances(const std::vector<glm::mat4>& transforms) {

@@ -17,32 +17,48 @@ void initTrackLights() {
     }
 }
 
-void initLighting() {
-    initTrackLights();
+namespace {
+struct LightingBuffer {
+    GLuint buffer = 0;
+    GLuint texture = 0;
+    GLenum format;
+    const char* uniform;
+    GLsizeiptr capacity;
+};
+constexpr int lightCapacity = MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + TEAM_COUNT + 1;
+constexpr int firstLightTextureUnit = 9; // Scene materials use 0–7 and the shadow map uses 8.
+std::array<LightingBuffer, 4> lightBuffers{{
+    {0, 0, GL_RGBA32F, "lightPositions", lightCapacity * sizeof(glm::vec4)},
+    {0, 0, GL_RGBA32F, "lightColors", lightCapacity * sizeof(glm::vec4)},
+    {0, 0, GL_R32I, "tileCounts", LIGHT_TILE_X * LIGHT_TILE_Y * sizeof(int)},
+    {0, 0, GL_R32I, "tileIndices", LIGHT_TILE_X * LIGHT_TILE_Y * MAX_TILE_LIGHTS * sizeof(int)}
+}};
 
-    glGenBuffers(1, &lightPosSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightPosSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + TEAM_COUNT + 1) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
-    glGenBuffers(1, &lightColorSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightColorSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, (MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + TEAM_COUNT + 1) * sizeof(glm::vec4), nullptr, GL_DYNAMIC_DRAW);
-    glGenBuffers(1, &tileCountSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, tileCountSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, tileCounts.size() * sizeof(int), nullptr, GL_DYNAMIC_DRAW);
-    glGenBuffers(1, &tileIndexSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, tileIndexSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, tileIndices.size() * sizeof(int), nullptr, GL_DYNAMIC_DRAW);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, lightPosSSBO);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, lightColorSSBO);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, tileCountSSBO);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, tileIndexSSBO);
+GLuint pineAllInstanceVBO = 0;
+GLuint pineVisibleVBO = 0;
+std::vector<glm::mat4> visiblePines;
 }
 
-// shortcut: tile lists are built on the CPU each frame; upgrade to a compute build
-// if light count or CPU cost outgrows the tiny per-frame budget.
-void updateLighting(const glm::mat4& vp, const glm::mat4& viewMatrix) {
+void initLighting() {
+    initTrackLights();
+    sceneShader.useShaderProgram();
+    for (size_t i = 0; i < lightBuffers.size(); ++i) {
+        auto& light = lightBuffers[i];
+        glGenBuffers(1, &light.buffer);
+        glBindBuffer(GL_TEXTURE_BUFFER, light.buffer);
+        glBufferData(GL_TEXTURE_BUFFER, light.capacity, nullptr, GL_DYNAMIC_DRAW);
+        glGenTextures(1, &light.texture);
+        const int unit = firstLightTextureUnit + static_cast<int>(i);
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_BUFFER, light.texture);
+        glTexBuffer(GL_TEXTURE_BUFFER, light.format, light.buffer);
+        glUniform1i(glGetUniformLocation(sceneShader.shaderProgram, light.uniform), unit);
+    }
+    glBindBuffer(GL_TEXTURE_BUFFER, 0);
+    glActiveTexture(GL_TEXTURE0);
+}
+
+void updateLighting(const glm::mat4& viewMatrix) {
     lightPosRadius.clear();
     lightColorIntensity.clear();
 
@@ -99,59 +115,55 @@ void updateLighting(const glm::mat4& vp, const glm::mat4& viewMatrix) {
         }
     }
 
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightPosSSBO);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, lightPosRadius.size() * sizeof(glm::vec4), lightPosRadius.data());
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightColorSSBO);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, lightColorIntensity.size() * sizeof(glm::vec4), lightColorIntensity.data());
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, tileCountSSBO);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, tileCounts.size() * sizeof(int), tileCounts.data());
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, tileIndexSSBO);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, tileIndices.size() * sizeof(int), tileIndices.data());
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    auto upload = [](const LightingBuffer& buffer, const auto& data) {
+        glBindBuffer(GL_TEXTURE_BUFFER, buffer.buffer);
+        glBufferSubData(GL_TEXTURE_BUFFER, 0, data.size() * sizeof(data.front()), data.data());
+    };
+    upload(lightBuffers[0], lightPosRadius);
+    upload(lightBuffers[1], lightColorIntensity);
+    upload(lightBuffers[2], tileCounts);
+    upload(lightBuffers[3], tileIndices);
+    glBindBuffer(GL_TEXTURE_BUFFER, 0);
 }
 
 void initPineCulling() {
     if (!pineTreeAsset || pineInstances.empty()) return;
     pineAllInstanceVBO = pineTreeAsset->model.GetInstanceBuffer();
-    pineCullCount = (GLsizei)pineInstances.size();
-
+    visiblePines.reserve(pineInstances.size());
     glGenBuffers(1, &pineVisibleVBO);
-    glBindBuffer(GL_ARRAY_BUFFER, pineVisibleVBO);
-    glBufferData(GL_ARRAY_BUFFER, pineCullCount * sizeof(glm::mat4), nullptr, GL_DYNAMIC_COPY);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-    GLuint args[5] = {(GLuint)pineTreeAsset->model.GetIndexCount(), 0, 0, 0, 0};
-    glGenBuffers(1, &pineDrawArgs);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, pineDrawArgs);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(args), args, GL_DYNAMIC_COPY);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
-    cullShader.loadComputeShader("shaders/cull.comp");
-    cullViewProjectionLoc = glGetUniformLocation(cullShader.shaderProgram, "viewProjection");
-    cullInstanceCountLoc = glGetUniformLocation(cullShader.shaderProgram, "instanceCount");
-    cullSphereCenterLoc = glGetUniformLocation(cullShader.shaderProgram, "sphereCenter");
-    cullSphereRadiusLoc = glGetUniformLocation(cullShader.shaderProgram, "sphereRadius");
 }
 
-// shortcut: frustum culling only; add Hi-Z/occlusion queries if overdraw behind hills matters.
 void cullPines(const glm::mat4& vp) {
-    if (!circuitCatalog()[selectedCircuit].pineForest || !pineVisibleVBO || pineCullCount == 0) return;
+    visiblePineCount = 0;
+    if (!circuitCatalog()[selectedCircuit].pineForest || !pineVisibleVBO) return;
 
-    GLuint zero = 0;
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, pineDrawArgs);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 4, sizeof(GLuint), &zero);
+    // Plane equations from the rows of the camera's view-projection matrix.
+    const glm::mat4 rows = glm::transpose(vp);
+    const std::array<glm::vec4, 6> planes{
+        rows[3] + rows[0], rows[3] - rows[0],
+        rows[3] + rows[1], rows[3] - rows[1],
+        rows[3] + rows[2], rows[3] - rows[2]
+    };
+    std::array<float, 6> planeLimits{};
+    for (size_t i = 0; i < planes.size(); ++i)
+        planeLimits[i] = -5.2f * glm::length(glm::vec3(planes[i]));
 
-    cullShader.useShaderProgram();
-    glUniformMatrix4fv(cullViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(vp));
-    glUniform1i(cullInstanceCountLoc, pineCullCount);
-    glUniform3f(cullSphereCenterLoc, 0.0f, 4.8f, 0.0f);
-    glUniform1f(cullSphereRadiusLoc, 5.2f);
-
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, pineAllInstanceVBO);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, pineVisibleVBO);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, pineDrawArgs);
-    glDispatchCompute((pineCullCount + 63) / 64, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+    visiblePines.clear();
+    for (const glm::mat4& transform : pineInstances) {
+        const glm::vec4 center = transform * glm::vec4(0.f, 4.8f, 0.f, 1.f);
+        bool inFrustum = true;
+        for (size_t i = 0; i < planes.size(); ++i) {
+            if (glm::dot(planes[i], center) < planeLimits[i]) {
+                inFrustum = false;
+                break;
+            }
+        }
+        if (inFrustum) visiblePines.push_back(transform);
+    }
+    visiblePineCount = static_cast<GLsizei>(visiblePines.size());
+    glBindBuffer(GL_ARRAY_BUFFER, pineVisibleVBO);
+    glBufferData(GL_ARRAY_BUFFER, visiblePines.size() * sizeof(glm::mat4), visiblePines.data(), GL_STREAM_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
 glm::vec3 currentLightDirection() {
@@ -1130,16 +1142,8 @@ void renderScene(float dt) {
     updateLightSpaceMatrix();
     renderShadowPass();
 
-    glm::mat4 cullVP = renderProjection * view;
-    cullPines(cullVP);
-    updateLighting(cullVP, view);
-
-    pineCountTimer += dt;
-    if (pineCountTimer > 0.5f) {
-        pineCountTimer = 0.0f;
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, pineDrawArgs);
-        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 4, sizeof(int), &visiblePineCount);
-    }
+    cullPines(renderProjection * view);
+    updateLighting(view);
 
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO);
     const GLenum hdrAllAttachments[3] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2};
@@ -1220,9 +1224,7 @@ void renderScene(float dt) {
         glUniform3fv(emissiveColorLoc, 1, glm::value_ptr(glm::vec3(0.0f)));
         glUniform1i(sceneUseInstancingLoc, 1);
         pineTreeAsset->model.SetInstanceBuffer(pineVisibleVBO);
-        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, pineDrawArgs);
-        pineTreeAsset->model.DrawInstancedIndirect(sceneShader);
-        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+        pineTreeAsset->model.DrawInstanced(sceneShader, visiblePineCount);
         glUniform1i(sceneUseInstancingLoc, 0);
     }
 

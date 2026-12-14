@@ -4,7 +4,7 @@
 
 void initTrackLights();
 void initLighting();
-void updateLighting(const glm::mat4& vp, const glm::mat4& viewMatrix);
+void updateLighting(const glm::mat4& viewMatrix);
 void initPineCulling();
 void cullPines(const glm::mat4& vp);
 glm::vec3 currentLightDirection();
