@@ -13,7 +13,8 @@ const std::vector<Circuit>& circuitCatalog() {
         std::vector<Circuit> result;
         for (const auto& entry : entries)
             result.push_back({entry.at("name"), entry.at("event"), entry.at("scene"), entry.at("laps"),
-                              entry.value("sharedScenery", std::vector<std::string>{}), entry.value("pineForest", false)});
+                              entry.value("sharedScenery", std::vector<std::string>{}), entry.value("pineForest", false),
+                              entry.value("localScenery", std::vector<std::string>{})});
         if (result.empty()) throw std::runtime_error("Empty circuit catalog");
         return result;
     }();
@@ -134,10 +135,15 @@ void selectCircuit(int index) {
     initDrsZone();
     initTrackLights();
     sceneAssets.clear();
-    for (const char* name : {"track", "curbs", "barriers", "gravel", "light_poles", "billboards"})
-        sceneAssets.push_back(loadFrom(circuit.directory, name));
-    for (const char* name : {"ground", "pit_building", "grandstand", "start_bridge"})
-        addAsset(name);
+    if (circuit.localScenery.empty()) {
+        for (const char* name : {"track", "curbs", "barriers", "gravel", "light_poles", "billboards"})
+            sceneAssets.push_back(loadFrom(circuit.directory, name));
+        for (const char* name : {"ground", "pit_building", "grandstand", "start_bridge"})
+            addAsset(name);
+    } else {
+        for (const auto& name : circuit.localScenery)
+            sceneAssets.push_back(loadFrom(circuit.directory, name));
+    }
     for (const auto& name : circuit.sharedScenery) addAsset(name);
     cars = {};
     glfwSetWindowTitle(myWindow.getWindow(), circuit.name.c_str());

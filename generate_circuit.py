@@ -38,6 +38,9 @@ def build_billboards(nodes, output, shared, obstacles):
 
 
 def generate(circuit):
+    if circuit["id"] == "monaco":
+        import generate_monaco
+        return generate_monaco.generate(circuit)
     shared = scene.ROOT / "models/f1_circuit"
     output = scene.ROOT / circuit["scene"]
     if output.resolve() == shared.resolve():

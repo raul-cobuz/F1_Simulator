@@ -96,5 +96,18 @@ if(BUILD_TESTING)
     target_link_libraries(race_experience_tests PRIVATE game_core)
     add_test(NAME race_experience_tests COMMAND race_experience_tests)
     add_test(NAME silverstone_race COMMAND race_experience_tests "Silverstone Circuit")
-    set_tests_properties(silverstone_race damage_tests ai_strategy_tests race_control_tests race_experience_tests PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME monaco_race COMMAND race_experience_tests "Circuit de Monaco")
+    set_tests_properties(monaco_race silverstone_race damage_tests ai_strategy_tests race_control_tests race_experience_tests PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+
+# Keep the release executable and its runtime assets together after extraction.
+install(TARGETS opengl_app RUNTIME DESTINATION .)
+install(DIRECTORY models tracks shaders audio DESTINATION .
+        PATTERN "polyhaven_downloads" EXCLUDE PATTERN "teapot" EXCLUDE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_target_properties(opengl_app PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
+    install(FILES "$<TARGET_FILE:glfw>" DESTINATION lib RENAME "$<TARGET_SONAME_FILE_NAME:glfw>")
+    install(CODE "get_filename_component(glew_library \"$<TARGET_FILE:GLEW::GLEW>\" REALPATH)
+        file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/lib\" TYPE FILE
+             RENAME \"libGLEW.so.${GLEW_VERSION_MAJOR}.${GLEW_VERSION_MINOR}\" FILES \"\${glew_library}\")")
 endif()

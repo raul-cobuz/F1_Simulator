@@ -937,7 +937,7 @@ void renderShadowPass() {
     glDisable(GL_CULL_FACE);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(2.0f, 4.0f);
-    if (crowdAsset) drawDepth(crowdAsset->model, crowdAsset->transform);
+    if (crowdAsset && circuitCatalog()[selectedCircuit].localScenery.empty()) drawDepth(crowdAsset->model, crowdAsset->transform);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
@@ -1185,7 +1185,8 @@ void renderScene(float dt) {
     for (const auto& asset : sceneAssets) {
         bool relief = asset->name == "track" || asset->name == "curbs" ||
                       asset->name == "barriers" || asset->name == "pit_building";
-        drawLit(asset->model, asset->transform, glm::vec3(1.0f), 0.0f, relief ? 0.03f : 0.0f);
+        drawLit(asset->model, asset->transform, glm::vec3(1.0f), 0.0f, relief ? 0.03f : 0.0f,
+                asset->name == "tunnel_lights" ? glm::vec3(3.f, 2.45f, 1.65f) : glm::vec3(0));
     }
     if (neutralised() && (control.flag == ControlFlag::SafetyCar || control.flag == ControlFlag::Returning)) {
         float beacon = std::fmod(raceTime,.48)<.24 ? 4.f : .2f;
@@ -1226,7 +1227,7 @@ void renderScene(float dt) {
     }
 
     // Animated crowd: subtle vertical oscillation + slight rotation (applause/enthusiasm)
-    if (crowdAsset) {
+    if (crowdAsset && circuitCatalog()[selectedCircuit].localScenery.empty()) {
         float t = (float)glfwGetTime();
         float sway = 0.015f * sinf(t * 2.3f) + 0.008f * sinf(t * 3.7f);
         float twist = 0.003f * sinf(t * 1.9f) + 0.002f * cosf(t * 2.8f);

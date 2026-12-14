@@ -1,6 +1,8 @@
-# Monza și Silverstone — Simulator 3D OpenGL
+# Monza, Silverstone și Monaco — Simulator 3D OpenGL
 
-Alege circuitul din meniul **Circuit** înainte de Grand Prix sau Free Practice. Monza are 5,793 km și 53 de tururi pentru cursa completă, iar Silverstone are 5,891 km și 52 de tururi.
+Alege circuitul din meniul **Circuit** înainte de Grand Prix sau Free Practice. Monza are 5,793 km și 53 de tururi pentru cursa completă, Silverstone are 5,891 km și 52 de tururi, iar Monaco are 3,337 km și 78 de tururi.
+
+La [Monaco](tracks/monaco_preview.jpg), apasă **T** de două ori de la ora inițială pentru a vedea portul la prânz. Conturul stradal provine din [f1-circuits](tracks/LICENSE.txt). Panta, tribunele și clădirile sunt aproximări procedurale, iar linia boxelor este adaptată la geometria comună a simulatorului. Pentru regenerare folosește Python 3 cu NumPy, Pillow și fontul DejaVu Sans Bold, apoi rulează `python3 generate_circuit.py monaco`.
 
 Pentru un circuit nou, adaugă o intrare după modelul Silverstone în `tracks/circuits.json` și conturul în `tracks/<id>_lonlat.json`. Folosește perechi longitudine/latitudine în sensul cursei, începând pe linia de start, cu primul punct repetat la final. Generatorul aliniază prima porțiune dreaptă cu boxele comune. Cele trei valori `drs` sunt fracțiuni de tur pentru detecție, activare și final. Rulează `python3 generate_circuit.py <id>` și include directorul generat în proiect.
 

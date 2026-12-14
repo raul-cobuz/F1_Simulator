@@ -384,7 +384,11 @@ void chaseDesired(const CarState& state, glm::vec3& position, glm::vec3& target)
         }
     }
     glm::vec3 carPosition(state.renderPose[3]);
-    position = carPosition - chaseDir * (8.0f * state.scale) + glm::vec3(0.0f, 5.5f * state.scale, 0.0f);
+    // Keep the chase view inside narrow streets and below the tunnel beams.
+    const bool narrow = trackHalfWidth < 6.f;
+    float distance = (narrow ? 6.0f : 8.0f) * state.scale;
+    float height = narrow ? std::min(3.6f, 3.2f * state.scale) : 5.5f * state.scale;
+    position = carPosition - chaseDir * distance + glm::vec3(0.0f, height, 0.0f);
     target = carPosition + heading * (5.0f * state.scale) + glm::vec3(0.0f, 1.0f * state.scale, 0.0f);
 }
 
@@ -423,7 +427,7 @@ void updateChaseCamera(float dt) {
     glm::vec3 target;
     chaseDesired(cars[focusedCar], position, target);
 
-    float blend = 1.0f - std::exp(-6.0f * dt);
+    float blend = 1.0f - std::exp(-(trackHalfWidth < 6.f ? 12.f : 6.f) * dt);
     chasePosition = glm::mix(chasePosition, position, blend);
     chaseTarget = glm::mix(chaseTarget, target, blend);
     chasePosition.y = std::max(chasePosition.y, 1.0f);

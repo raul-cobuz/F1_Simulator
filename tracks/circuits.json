@@ -27,5 +27,27 @@
       0.298
     ],
     "scene": "models/circuits/silverstone"
+  },
+  {
+    "id": "monaco",
+    "name": "Circuit de Monaco",
+    "event": "MONACO GRAND PRIX",
+    "length": 3337,
+    "laps": 78,
+    "drs": [
+      0.91,
+      0.982,
+      0.053
+    ],
+    "scene": "models/circuits/monaco",
+    "localScenery": [
+      "track",
+      "riviera",
+      "tunnel_lights"
+    ],
+    "sharedScenery": [
+      "pit_building",
+      "start_bridge"
+    ]
   }
 ]

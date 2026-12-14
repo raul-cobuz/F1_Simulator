@@ -19,6 +19,7 @@ void check(bool condition, const char* message) {
 } // namespace
 
 int main(int argc, char** argv) {
+    const bool monaco = argc > 1 && std::string(argv[1]) == "Circuit de Monaco";
     if (argc > 1) {
         const auto& catalog = circuitCatalog();
         auto it = std::find_if(catalog.begin(), catalog.end(),
@@ -27,7 +28,24 @@ int main(int argc, char** argv) {
         selectedCircuit = static_cast<int>(it - catalog.begin());
         loadSceneCoords();
         buildPath();
-        check(std::abs(lapLength - 5891.0f) < 2.0f, "Silverstone GP lap length");
+        check(std::abs(lapLength - (monaco ? 3337.f : 5891.f)) < 2.f, "GP lap length");
+        if (monaco) {
+            glm::vec3 slope;
+            check(hasElevation && samplePath(820.f, slope).y > 38.f, "Casino climb");
+            CarState probe{};
+            probe.renderPose = buildCarPose(lanePoint(1650.f, 0.f), 0.f, 0.f, 0.f);
+            glm::vec3 eye, target;
+            chaseDesired(probe, eye, target);
+            check(eye.y < probe.renderPose[3].y + 5.f, "chase camera clears tunnel beams");
+            for (float d = 0.f; d < lapLength; d += 2.f) {
+                glm::vec3 position = lanePoint(d, 0.f);
+                glm::vec3 normal = resolveStaticCollisions(probe, position, lanePoint(d + 1.f, 0.f) - position);
+                if (glm::length(normal) > 0.f) {
+                    check(false, "Monaco centreline must stay clear of walls");
+                    break;
+                }
+            }
+        }
         const auto count = coords.waypoints.size();
         selectedCircuit = 0;
         loadSceneCoords();
@@ -172,7 +190,7 @@ int main(int argc, char** argv) {
     focusedCar = 0;
     driveMode = true;
 
-    // Place player (car 0) at 400m going fast (82 m/s) holding W, and AI car 1 at 442m going 52 m/s in Sector 1 Yellow.
+    // Place the player on a straight at 82 m/s and the AI 42 m ahead at 52 m/s under yellow.
     auto placeOnStraight = [](int idx, float dist, float spd, bool manualCtrl) {
         CarState& c = cars[idx];
         glm::vec3 fwd;
@@ -193,8 +211,8 @@ int main(int argc, char** argv) {
         c.timing.continuousStep = true;
         syncCarRenderState(c);
     };
-    for (int i = 2; i < CAR_COUNT; ++i) placeOnStraight(i, 2000.0f + i * 25.0f, 60.0f, false);
-    const float straightStart = argc > 1 ? 1220.0f : 400.0f;
+    for (int i = 2; i < CAR_COUNT; ++i) placeOnStraight(i, (monaco ? 1000.0f : 2000.0f) + i * 25.0f, 60.0f, false);
+    const float straightStart = monaco ? 2168.f : (argc > 1 ? 1220.0f : 400.0f);
     placeOnStraight(0, straightStart, 82.0f, true);
     placeOnStraight(1, straightStart + 42.0f, 52.0f, false);
 

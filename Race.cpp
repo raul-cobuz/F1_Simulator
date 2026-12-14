@@ -142,7 +142,7 @@ void updateCars(float dt) {
             continue;
         }
 
-        const float laneLimit = 4.6f;
+        const float laneLimit = std::min(4.6f, trackHalfWidth - 1.5f);
         float grip = tireGrip(state, trackWetness);
         bool yellow = phase != SessionPhase::Qualifying && (neutralised() || isYellow(state));
         bool yielding = phase == SessionPhase::Racing && !yellow && control.blue[i];
@@ -184,7 +184,8 @@ void updateCars(float dt) {
         float targetLane = glm::mix(glm::clamp(state.laneOffset, -laneLimit, laneLimit), racingLineLane, launchBlend);
 
         float selfDist = wrapSplineDistance(state.distance);
-        float selfLane = glm::clamp(state.aiLane + state.laneNudge, -5.5f, 5.5f);
+        const float poseLimit = trackHalfWidth - 1.5f;
+        float selfLane = glm::clamp(state.aiLane + state.laneNudge, -poseLimit, poseLimit);
 
         struct NearbyCar {
             float gap = 0.0f;
@@ -230,7 +231,7 @@ void updateCars(float dt) {
                 if (std::abs(otherLane) > trackHalfWidth + 1.4f) continue;
                 otherSpeedAlong = std::max(0.0f, glm::dot(cars[j].velocity, fwdTrack));
             } else {
-                otherLane = glm::clamp(cars[j].aiLane + cars[j].laneNudge, -5.5f, 5.5f);
+                otherLane = glm::clamp(cars[j].aiLane + cars[j].laneNudge, -poseLimit, poseLimit);
                 otherSpeedAlong = cars[j].speed;
             }
 
@@ -519,14 +520,14 @@ void updateCars(float dt) {
             spinWheels(state, travelled);
         }
 
-        float effectiveLane = glm::clamp(state.aiLane + state.laneNudge, -5.5f, 5.5f);
+        float effectiveLane = glm::clamp(state.aiLane + state.laneNudge, -poseLimit, poseLimit);
         glm::vec3 forwardNow;
         glm::vec3 position = lanePoint(state.distance, effectiveLane, &forwardNow);
         float heading = std::atan2(-forwardNow.z, forwardNow.x);
 
         const float lookahead = 3.5f * state.scale;
         glm::vec3 aheadForward;
-        lanePoint(state.distance + lookahead, effectiveLane, &aheadForward);
+        glm::vec3 ahead = lanePoint(state.distance + lookahead, effectiveLane, &aheadForward);
         float yawDelta = wrapAngle(std::atan2(-aheadForward.z, aheadForward.x) - heading);
         float pathCurvature = yawDelta / lookahead;
 
@@ -536,11 +537,11 @@ void updateCars(float dt) {
         float responseDt = carsMoving ? dt : 0.0f;
         state.steerAngle += (steerTarget - state.steerAngle) * (1.0f - std::exp(-11.0f * responseDt));
         state.roll += (rollTarget - state.roll) * (1.0f - std::exp(-7.0f * responseDt));
-        state.pitch = 0.0f;
+        state.pitch = std::atan2(ahead.y - position.y, lookahead);
 
         heading -= std::atan2(state.laneVelocity, std::max(1.0f, state.speed));
         state.yaw = heading;
-        state.pose = buildCarPose(position, heading, state.roll, 0.0f);
+        state.pose = buildCarPose(position, heading, state.roll, state.pitch);
         updateCarTransforms(state);
     }
     if (dt > 0 && carsMoving && (phase == SessionPhase::Racing || phase == SessionPhase::Practice))

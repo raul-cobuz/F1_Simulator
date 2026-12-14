@@ -121,7 +121,10 @@ glm::vec3 catmullRomTangent(const glm::vec3& p0, const glm::vec3& p1, const glm:
                  + 3.0f * (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t2);
 }
 
+bool hasElevation = false;
+
 void buildPath() {
+    hasElevation = false;
     splinePoints.clear();
     splineTangents.clear();
     splineArc.clear();
@@ -155,6 +158,7 @@ void buildPath() {
         sceneMin = glm::min(sceneMin, point);
         sceneMax = glm::max(sceneMax, point);
     }
+    hasElevation = sceneMax.y > sceneMin.y;
     sceneMin -= glm::vec3(140,0,140);
     sceneMax += glm::vec3(140,120,140);
 }

@@ -5,6 +5,7 @@
 void loadSceneCoords();
 glm::vec3 catmullRom(const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3, float t);
 glm::vec3 catmullRomTangent(const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3, float t);
+extern bool hasElevation;
 void buildPath();
 float wrapSplineDistance(float distance);
 glm::vec3 samplePath(float distance, glm::vec3& tangent);

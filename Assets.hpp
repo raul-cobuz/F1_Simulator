@@ -12,6 +12,7 @@ struct Circuit {
     int fullLaps;
     std::vector<std::string> sharedScenery;
     bool pineForest;
+    std::vector<std::string> localScenery;
 };
 const std::vector<Circuit>& circuitCatalog();
 extern int selectedCircuit;

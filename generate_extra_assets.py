@@ -172,14 +172,16 @@ def _clamp(v):
 
 def _load_font(size, bold=True):
     candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-        "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
+        "LiberationSans-Bold.ttf",
+        "NotoSans-Bold.ttf",
+        "Ubuntu-B.ttf",
     ]
     for path in candidates:
-        if os.path.exists(path):
+        try:
             return ImageFont.truetype(path, size)
+        except OSError:
+            continue
     return ImageFont.load_default()
 
 

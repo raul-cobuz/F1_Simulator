@@ -483,7 +483,7 @@ glm::vec3 resolveStaticCollisions(CarState& state, glm::vec3& position, const gl
             }
 
             for (const Aabb& box : colliders) {
-                if (box.min.y > 1.8f || box.max.y < 0.1f) continue;
+                if (box.min.y > center.y + 1.8f || box.max.y < center.y + 0.1f) continue;
                 float closestX = std::clamp(center.x, box.min.x, box.max.x);
                 float closestZ = std::clamp(center.z, box.min.z, box.max.z);
                 float dx = center.x - closestX;
@@ -1056,7 +1056,6 @@ void updateManualCar(CarState& state, float dt) {
     float rollTarget = glm::clamp(yawRate * forwardSpeed * 0.00065f * suspFx.rollMult, -0.065f, 0.065f);
     float pitchTarget = glm::clamp(longAccel * 0.0018f, -0.045f, 0.045f);
     state.roll += (rollTarget - state.roll) * (1.0f - std::exp(-6.0f * dt));
-    state.pitch += (pitchTarget - state.pitch) * (1.0f - std::exp(-8.0f * dt));
 
     glm::vec3 position(state.pose[3]);
     glm::vec3 target = position + state.velocity * dt;
@@ -1084,6 +1083,12 @@ void updateManualCar(CarState& state, float dt) {
     float travelled = glm::dot(target - position, forward);
     spinWheels(state, travelled, frontLock, rearLock, driveSlip);
 
+    if (hasElevation && !isInsidePitLane(target)) {
+        glm::vec3 tangent;
+        target.y = samplePath(nearestSplineDistance(target), tangent).y;
+        pitchTarget += std::atan(glm::dot(forward, tangent) * tangent.y);
+    }
+    state.pitch += (pitchTarget - state.pitch) * (1.0f - std::exp(-8.0f * dt));
     state.pose = buildCarPose(target, state.yaw, state.roll, state.pitch);
     updateCarTransforms(state);
 }

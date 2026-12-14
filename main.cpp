@@ -6,10 +6,26 @@
 
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 
 int main(int argc, const char * argv[]) {
     try {
+        namespace fs = std::filesystem;
+#ifdef __linux__
+        const fs::path executable = fs::canonical("/proc/self/exe");
+#else
+        const fs::path executable = fs::canonical(argv[0]);
+#endif
+        fs::path resources = executable.parent_path();
+        // An in-tree CMake build places its executable one level below the assets.
+        if (!fs::is_regular_file(resources / "tracks/circuits.json"))
+            resources = resources.parent_path();
+        if (!fs::is_regular_file(resources / "tracks/circuits.json")) {
+            std::cerr << "Lipsesc resursele. Extrage intregul pachet inainte de pornire.\n";
+            return EXIT_FAILURE;
+        }
+        fs::current_path(resources);
         initOpenGLWindow();
         initOpenGLState();
         initShaders();
