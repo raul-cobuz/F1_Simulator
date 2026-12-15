@@ -1,4 +1,0 @@
-newmtl surface
-Kd 1 1 1
-map_Kd ../../f1_circuit/asphalt.png
-map_Ks ../../f1_circuit/asphalt_specular.png

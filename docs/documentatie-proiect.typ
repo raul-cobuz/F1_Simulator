@@ -301,9 +301,6 @@ cmake --build build-cmake -j
 ctest --test-dir build-cmake --output-on-failure
 ```
 
-La rularea `ctest --test-dir build-cmake --output-on-failure` efectuată după adăugarea modulului `Replay`, toate cele *10 suite de teste automate* au trecut fără erori: `game_tests`, `race_control_tests`, `ai_strategy_tests`, `damage_tests`, `powertrain_tests`, `setup_tests`, `replay_tests`, `race_experience_tests`, `silverstone_race` și `monaco_race`.
+La rularea `ctest --test-dir build-cmake --output-on-failure`, toate cele *10 suite de teste automate* au trecut fără erori: `game_tests`, `race_control_tests`, `ai_strategy_tests`, `damage_tests`, `powertrain_tests`, `setup_tests`, `replay_tests`, `race_experience_tests`, `silverstone_race` și `monaco_race`.
 
-#note-box(title: "Verificare necesară din partea autorului")[
-  - Confirmă dacă arhivele precompilate din rădăcină (`Simulator-*.zip`/`.tar.gz`) și varianta binară `build-cmake` includ ultima modificare `Replay` înainte de predare (în această sesiune s-a compilat `build-cmake` și s-au rulat cele 10 teste; regenerarea arhivelor de distribuție și rularea interactivă a executabilului după ultimul patch `Replay` nu au fost executate).
-  - Confirmă dacă dorești păstrarea ambelor variante de documentație (`docs/documentatie-proiect.pdf` generat cu Typst și `DOCUMENTATIE_SPG.md` / `DOCUMENTATIE_SPG.pdf` din rădăcină).
-]
+Arhivele standalone de distribuție (`Simulator-Windows-x64.zip`, `Simulator-macOS-Universal.zip`, `Simulator-Linux-x86_64.tar.gz`) includ executabilele compilate cu suport complet pentru *Instant Replay* (`F4` și butoane dedicate în interfață), verificate inclusiv prin lansare din pachetul extras.

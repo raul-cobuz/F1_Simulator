@@ -107,7 +107,7 @@ Zona DRS de pe linia dreaptă principală traversează Start/Finish și se confi
 
 Panoul **Tire telemetry** arată temperatura suprafeței și a miezului pentru fiecare roată, contactul cu pista și starea pneului. În **Dynamic Racing Line**, verde înseamnă accelerație, galben ridicarea accelerației, iar roșu frânare. Recomandarea ține cont de viteza și aderența curente.
 
-Pentru detalii tehnice complete (arhitectură, algoritmi, structuri de date și model grafic), consultați [DOCUMENTATIE_SPG.md](DOCUMENTATIE_SPG.md).
+Pentru detalii tehnice complete (arhitectură, algoritmi, structuri de date și model grafic), consultați [docs/documentatie-proiect.pdf](docs/documentatie-proiect.pdf).
 
 ## Grand Prix race control
 
