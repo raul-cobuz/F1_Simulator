@@ -10,7 +10,7 @@ import struct
 import zlib
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
-from generate_f1_scene import runoff
+from generate_f1_scene import build_nodes, pine_tree_positions, runoff
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "models" / "f1_circuit"
@@ -1096,105 +1096,16 @@ def build_pit_mechanic():
     return ob
 
 
-def clean_pine_forest(extra_avoid_boxes=()):
-    """Filter pine_forest.obj and regenerate pine_instances.json so no pine tree overlaps the grandstand, pit building, track, or props."""
-    pf_path = OUT / "pine_forest.obj"
-    if not pf_path.exists():
-        return None
-
-    lines = pf_path.read_text().splitlines()
-    verts = []
-    uvs = []
-    normals = []
-    faces = []
-
-    for line in lines:
-        if line.startswith("v "):
-            _, x, y, z = line.split()
-            verts.append((float(x), float(y), float(z)))
-        elif line.startswith("vt "):
-            _, u, v = line.split()[:3]
-            uvs.append((float(u), float(v)))
-        elif line.startswith("vn "):
-            _, nx, ny, nz = line.split()
-            normals.append((float(nx), float(ny), float(nz)))
-        elif line.startswith("f "):
-            parts = line.split()[1:]
-            face = []
-            for p in parts:
-                vi, ti, ni = (int(idx) - 1 for idx in p.split("/"))
-                face.append((vi, ti, ni))
-            faces.append(face)
-
-    # Group faces by connected tree components or trunk base XZ cluster
-    # Every tree in pine_forest.obj has 64 vertices (16 trunk + 3 * 16 cone layers)
-    tree_stride = 64
-    num_trees = len(verts) // tree_stride
-    valid_tree_indices = []
-    pine_positions = []
-
-    for t_idx in range(num_trees):
-        v_start = t_idx * tree_stride
-        v_slice = verts[v_start:v_start + tree_stride]
-        cx = sum(v[0] for v in v_slice[:16]) / 16.0
-        cz = sum(v[2] for v in v_slice[:16]) / 16.0
-        if not is_position_clear(cx, cz, min_track_dist=14.0, extra_boxes=extra_avoid_boxes, margin=3.5):
-            continue
-        valid_tree_indices.append(t_idx)
-        pine_positions.append([round(cx, 4), round(cz, 4)])
-
-    if len(valid_tree_indices) < num_trees and len(verts) == num_trees * tree_stride:
-        new_verts = []
-        new_uvs = []
-        old_to_new_v = {}
-        for new_t_idx, old_t_idx in enumerate(valid_tree_indices):
-            v_start = old_t_idx * tree_stride
-            for k in range(tree_stride):
-                old_vi = v_start + k
-                new_vi = len(new_verts)
-                old_to_new_v[old_vi] = new_vi
-                new_verts.append(verts[old_vi])
-                if old_vi < len(uvs):
-                    new_uvs.append(uvs[old_vi])
-
-        new_faces = []
-        for face in faces:
-            if all(vi in old_to_new_v for vi, _, _ in face):
-                new_faces.append([(old_to_new_v[vi], old_to_new_v[vi], ni) for vi, _, ni in face])
-
-        with open(pf_path, "w") as f:
-            f.write("# cleaned by generate_extra_assets.py\n")
-            f.write("mtllib pine_forest.mtl\n")
-            f.write("o pine_forest\n")
-            for v in new_verts:
-                f.write(f"v {v[0]:.6f} {v[1]:.6f} {v[2]:.6f}\n")
-            for u, v in new_uvs:
-                f.write(f"vt {u:.6f} {v:.6f}\n")
-            for n in normals:
-                f.write(f"vn {n[0]:.6f} {n[1]:.6f} {n[2]:.6f}\n")
-            f.write("usemtl mat_pine_forest\n")
-            for face in new_faces:
-                f.write("f " + " ".join(f"{vi + 1}/{ti + 1}/{ni + 1}" for vi, ti, ni in face) + "\n")
-        verts = new_verts
-        print(f"Cleaned pine_forest.obj: kept {len(valid_tree_indices)} / {num_trees} trees")
-    elif len(verts) != num_trees * tree_stride:
-        # Recover positions from older assets with a different tree mesh.
-        ground = [(x, z) for x, y, z in verts if abs(y) < 1e-5]
-        clusters = []
-        for x, z in ground:
-            for c in clusters:
-                if math.hypot(x - c[0], z - c[1]) < 1.0:
-                    c[0] = (c[0] * c[2] + x) / (c[2] + 1)
-                    c[1] = (c[1] * c[2] + z) / (c[2] + 1)
-                    c[2] += 1
-                    break
-            else:
-                clusters.append([x, z, 1])
-        pine_positions = [
-            [round(cx, 4), round(cz, 4)]
-            for cx, cz, _ in clusters
-            if is_position_clear(cx, cz, min_track_dist=14.0, extra_boxes=extra_avoid_boxes, margin=3.5)
-        ]
+def write_pine_instances(extra_avoid_boxes=()):
+    """Write tree positions directly for the instanced pine model."""
+    nodes, _ = build_nodes()
+    tree_positions, _ = pine_tree_positions(nodes)
+    # The scene generator uses a horizontal XY plane with Y pointing towards -Z.
+    pine_positions = [
+        [round(x, 4), round(-y, 4)]
+        for x, y, _ in tree_positions
+        if is_position_clear(x, -y, min_track_dist=14.0, extra_boxes=extra_avoid_boxes, margin=3.5)
+    ]
 
     # Wooded belts around the park, with clearings along the paddock and stands.
     rng = random.Random(1922)
@@ -1213,7 +1124,6 @@ def clean_pine_forest(extra_avoid_boxes=()):
         json.dumps({"instances": pine_positions}, separators=(",", ":"))
     )
     print(f"Wrote pine_instances.json with {len(pine_positions)} clean tree instances")
-    return bbox_from_verts(verts) if verts else None
 
 
 def update_scene_coords(new_boxes, billboard_segments):
@@ -1253,7 +1163,7 @@ def main():
     _, trees_box = build_trees(extra_avoid_boxes=avoid_boxes)
 
     print("Cleaning pine forest and regenerating pine_instances.json...")
-    pine_box = clean_pine_forest(extra_avoid_boxes=avoid_boxes)
+    write_pine_instances(extra_avoid_boxes=avoid_boxes)
 
     new_boxes = {
         "crowd": crowd_box,
@@ -1262,8 +1172,6 @@ def main():
         "containers": containers_box,
         "tower": tower_box,
     }
-    if pine_box is not None:
-        new_boxes["pine_forest"] = pine_box
     update_scene_coords(new_boxes, billboard_segments)
 
     print("Verifying...")

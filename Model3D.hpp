@@ -19,9 +19,9 @@ namespace gps {
 
 		void LoadModel(std::string fileName, std::string basePath = "");
 
-		void Draw(gps::Shader shaderProgram);
+		void Draw(const gps::Shader& shaderProgram);
 
-		void DrawInstanced(gps::Shader shaderProgram, GLsizei count = -1);
+		void DrawInstanced(const gps::Shader& shaderProgram, GLsizei count = -1);
 
 		void SetupInstances(const std::vector<glm::mat4>& transforms);
 		void SetInstanceBuffer(GLuint vbo);

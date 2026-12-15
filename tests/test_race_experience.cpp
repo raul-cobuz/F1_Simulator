@@ -420,6 +420,68 @@ int main(int argc, char** argv) {
     check(!fastForwardToPit && cars[0].manual,
           "fast-forward automatically stops and restores manual control at pit box");
 
+    // -------------------------------------------------------------------------
+    // 10. Session restart resets weather radio and pit strategy evaluation state.
+    // -------------------------------------------------------------------------
+    {
+        auto containsWeatherAlert = [&]() {
+            auto isWeatherText = [](const std::string& msg) {
+                return msg.find("Clear weather ahead") != std::string::npos ||
+                       msg.find("Light rain starting") != std::string::npos ||
+                       msg.find("Rain intensifying") != std::string::npos ||
+                       msg.find("Track drying") != std::string::npos ||
+                       msg.find("Crossover update") != std::string::npos;
+            };
+            if (isWeatherText(radioChannel.transmission)) return true;
+            for (const std::string& entry : radioChannel.history) {
+                if (isWeatherText(entry)) return true;
+            }
+            return false;
+        };
+
+        // Run a wet session so weather radio and pit strategy state become populated.
+        dynamicWeatherStart = false;
+        startSession(true, true);
+        carsMoving = true;
+        weather.dynamic = false;
+        weather.manualPhase = WeatherPhase::Heavy;
+        weather.rain = 0.95f;
+        weather.wetness = 0.85f;
+        updateTrackWetness(1.1f);
+        updatePlayerPitStrategy(FIXED_DT);
+        check(weatherRadio.previousPhase == WeatherPhase::Heavy,
+              "wet session updates weather radio state");
+        check(pitSuggestion.evalTimer > 0.0f,
+              "pit strategy sets evaluation timer during session");
+
+        // Restart into a dry session: must not fire a spurious weather-change radio alert.
+        startSession(true, true);
+        check(pitSuggestion.evalTimer == 0.0f,
+              "startSession resets pit strategy evaluation timer");
+        updateTrackWetness(FIXED_DT);
+        updateTrackWetness(1.1f);
+        for (int i = 0; i < 6; ++i) radioChannel.update(0.5, false);
+        check(!containsWeatherAlert(),
+              "restarting dry after a wet session must not queue a weather-change message");
+
+        // Repeat the same check across startQualifyingRound.
+        weather.dynamic = false;
+        weather.manualPhase = WeatherPhase::Heavy;
+        weather.rain = 0.95f;
+        weather.wetness = 0.85f;
+        updateTrackWetness(1.1f);
+        updatePlayerPitStrategy(FIXED_DT);
+        qualiActive.fill(true);
+        startQualifyingRound(1);
+        check(pitSuggestion.evalTimer == 0.0f,
+              "startQualifyingRound resets pit strategy evaluation timer");
+        updateTrackWetness(FIXED_DT);
+        updateTrackWetness(1.1f);
+        for (int i = 0; i < 6; ++i) radioChannel.update(0.5, false);
+        check(!containsWeatherAlert(),
+              "starting a dry qualifying round after wet weather must not queue a weather-change message");
+    }
+
     if (failures == 0) {
         std::printf("All race experience & strategy tests passed!\n");
         return 0;

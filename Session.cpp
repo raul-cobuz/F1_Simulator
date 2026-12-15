@@ -153,6 +153,7 @@ void enterMenu() {
     pauseMenuOpen = false;
     fastForwardToPit = false;
     pitSuggestion = {};
+    weatherRadio = {};
     driveMode = false;
     cameraTour = false;
     showUI = false;
@@ -257,6 +258,7 @@ void startQualifyingRound(int round) {
     weather = WeatherDirector{};
     weather.dynamic = dynamicWeatherStart;
     weather.manualPhase = WeatherPhase::Clear;
+    weatherRadio = {};
     forecast = weather.forecast();
     radioChannel.changeDriver();
     carsMoving = true;
@@ -334,7 +336,9 @@ void startQualifyingRound(int round) {
     cursorDisabled = true;
     firstMouse = taaFirstFrame = true;
     syncHeldDriveKeys();
-    glfwSetInputMode(myWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    if (GLFWwindow* win = myWindow.getWindow()) {
+        glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    }
 }
 
 void startQualifying(GridMode mode) {
@@ -572,6 +576,7 @@ void startSession(bool practice, bool resetGridOrder) {
     weather = WeatherDirector{};
     weather.dynamic = dynamicWeatherStart;
     weather.manualPhase = WeatherPhase::Clear;
+    weatherRadio = {};
     forecast = weather.forecast();
     radioChannel.changeDriver();
     carsMoving = true;
@@ -624,7 +629,9 @@ void startSession(bool practice, bool resetGridOrder) {
     cursorDisabled = true;
     firstMouse = taaFirstFrame = true;
     syncHeldDriveKeys();
-    glfwSetInputMode(myWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    if (GLFWwindow* win = myWindow.getWindow()) {
+        glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    }
 }
 
 void sessionTick() {
@@ -744,7 +751,9 @@ void sessionTick() {
     if (std::isfinite(finishTimes[selectedDriver])) {
         phase = SessionPhase::Finished;
         cursorDisabled = false;
-        glfwSetInputMode(myWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        if (GLFWwindow* win = myWindow.getWindow()) {
+            glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        }
     }
 }
 

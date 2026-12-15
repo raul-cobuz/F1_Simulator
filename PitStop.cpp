@@ -495,7 +495,6 @@ void refusePitSuggestion() {
 }
 
 void updatePlayerPitStrategy(float dt) {
-    static float evalTimer = 0.0f;
     pitSuggestion.cooldown = std::max(0.0f, pitSuggestion.cooldown - dt);
 
     CarState& car = cars[focusedCar];
@@ -521,9 +520,9 @@ void updatePlayerPitStrategy(float dt) {
         }
     }
 
-    evalTimer -= dt;
-    if (evalTimer > 0.0f) return;
-    evalTimer = 0.85f;
+    pitSuggestion.evalTimer -= dt;
+    if (pitSuggestion.evalTimer > 0.0f) return;
+    pitSuggestion.evalTimer = 0.85f;
 
     if (pitEntryClosed()) return;
     int lap = std::max(0, car.timing.completedLaps);

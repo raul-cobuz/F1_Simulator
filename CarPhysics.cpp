@@ -606,7 +606,7 @@ void resolveCarCollisions(CarState& state, glm::vec3& position, const glm::vec3&
             damagePair(state, forward, other, otherForward, hit, -relVn);
             state.velocity -= bestNormal * (relVn * 1.25f);
             state.velocity *= std::exp(-2.0f * dt);
-            other.speed = std::max(4.0f, other.speed - std::min(14.0f, -relVn * 0.55f));
+            other.speed = std::max(0.0f, other.speed - std::min(14.0f, -relVn * 0.55f));
             other.laneNudge = glm::clamp(other.laneNudge + pushSide * std::clamp(-relVn * 0.08f, 0.15f, 1.6f), -3.5f, 3.5f);
         }
     }

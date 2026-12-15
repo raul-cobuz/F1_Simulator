@@ -278,7 +278,14 @@ extern float tourTime;
 extern bool floodlightsEnabled;
 extern bool spotlightsEnabled;
 extern bool moonEnabled;
+struct WeatherRadioState {
+    WeatherPhase previousPhase = WeatherPhase::Clear;
+    double refreshIn = 0.0;
+    int previousTyreBand = -1;
+};
+
 extern WeatherDirector weather;
+extern WeatherRadioState weatherRadio;
 extern TeamRadio radioChannel;
 extern RaceAudio::Mix audioMix;
 extern bool audioReady;

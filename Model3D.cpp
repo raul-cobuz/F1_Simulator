@@ -47,14 +47,14 @@ namespace gps {
 	}
 
 	// Draw each mesh from the model
-	void Model3D::Draw(gps::Shader shaderProgram) {
+	void Model3D::Draw(const gps::Shader& shaderProgram) {
 
 		for (int i = 0; i < meshes.size(); i++)
 			meshes[i].Draw(shaderProgram);
 	}
 
 	// Draw each mesh once per instance using the instance buffers
-	void Model3D::DrawInstanced(gps::Shader shaderProgram, GLsizei count) {
+	void Model3D::DrawInstanced(const gps::Shader& shaderProgram, GLsizei count) {
 
 		for (int i = 0; i < meshes.size(); i++)
 			meshes[i].DrawInstanced(shaderProgram, count);

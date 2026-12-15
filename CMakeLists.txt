@@ -122,9 +122,13 @@ if(APPLE)
 else()
     set(asset_directory ".")
 endif()
-install(DIRECTORY models tracks shaders audio DESTINATION "${asset_directory}"
-        PATTERN "polyhaven_downloads" EXCLUDE PATTERN "teapot" EXCLUDE
-        PATTERN "monaco_preview.jpg" EXCLUDE)
+install(DIRECTORY models shaders DESTINATION "${asset_directory}"
+        PATTERN "polyhaven_downloads" EXCLUDE
+        PATTERN "teapot" EXCLUDE
+        PATTERN "pine_forest.obj" EXCLUDE
+        PATTERN "pine_forest.mtl" EXCLUDE
+        PATTERN "*.blend*" EXCLUDE)
+install(FILES tracks/circuits.json tracks/LICENSE.txt DESTINATION "${asset_directory}/tracks")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_target_properties(opengl_app PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
     install(FILES "$<TARGET_FILE:glfw>" DESTINATION lib RENAME "$<TARGET_SONAME_FILE_NAME:glfw>")

@@ -61,8 +61,10 @@ namespace gps {
     }
 
     void Window::Delete() {
-        if (window)
+        if (window) {
             glfwDestroyWindow(window);
+            window = nullptr;
+        }
         //close GL context and any other GLFW resources
         glfwTerminate();
     }

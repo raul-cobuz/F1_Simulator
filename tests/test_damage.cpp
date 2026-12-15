@@ -116,5 +116,15 @@ int main() {
     check(other.floorDamage > 0.0f,
           "AI car must still take Ultra-Realistic damage when player damage is Off");
     damageMode = DamageMode::UltraRealistic;
+
+    // A light bump against a stationary AI car must not launch it forward.
+    car.pose = buildCarPose({0, 0, 0}, 0, 0, 0);
+    other.pose = buildCarPose({4, 0, 0}, 0, 0, 0);
+    other.speed = 0.0f;
+    other.yaw = 0.0f;
+    car.velocity = {1.5f, 0, 0};
+    pos = {};
+    resolveCarCollisions(car, pos, forward, FIXED_DT);
+    check(other.speed == 0.0f, "light bump must not launch a stationary AI car");
     return 0;
 }

@@ -7,3 +7,5 @@ build-cmake/
 models/f1_circuit/polyhaven_downloads/
 imgui.ini
 
+__pycache__/
+graphify-out/

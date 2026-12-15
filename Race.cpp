@@ -818,27 +818,24 @@ void updateRaceRules(float dt) {
 }
 
 void updateTrackWetness(float dt) {
-    static WeatherPhase previous = WeatherPhase::Clear;
-    static double refreshIn = 0.0;
-    static int previousTyreBand = -1;
     if (!carsMoving) return;
     weather.advance(dt);
-    refreshIn -= dt;
+    weatherRadio.refreshIn -= dt;
     WeatherPhase phase = weather.phase();
-    if (refreshIn > 0.0 && phase == previous) return;
+    if (weatherRadio.refreshIn > 0.0 && phase == weatherRadio.previousPhase) return;
     forecast = weather.forecast();
-    refreshIn = 1.0;
+    weatherRadio.refreshIn = 1.0;
     int advice = suggestedTyres();
     int tyreBand = std::max(0, advice - 2); // Slick, intermediate or wet
-    if (phase != previous) {
+    if (phase != weatherRadio.previousPhase) {
         const char* alerts[] = {"Clear weather ahead.", "Light rain starting.", "Rain intensifying.", "Track drying."};
         radioChannel.queue(RadioTopic::Weather, std::string(alerts[static_cast<int>(phase)]) + " " +
             forecastSummary() + " Recommend " + TIRE_COMPOUNDS[advice].name + ".", 2.0);
-    } else if (previousTyreBand >= 0 && tyreBand != previousTyreBand) {
+    } else if (weatherRadio.previousTyreBand >= 0 && tyreBand != weatherRadio.previousTyreBand) {
         radioChannel.queue(RadioTopic::Crossover, std::string("Crossover update. Recommend ") +
                            TIRE_COMPOUNDS[advice].name + ". " + forecastSummary(), 8.0);
     }
-    previous = phase;
-    previousTyreBand = tyreBand;
+    weatherRadio.previousPhase = phase;
+    weatherRadio.previousTyreBand = tyreBand;
 }
 

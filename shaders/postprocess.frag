@@ -51,9 +51,9 @@ void main() {
         scene = texture(sceneTexture, vTexCoord).rgb;
     }
 
-    vec3 bloom = texture(bloomTexture, vTexCoord).rgb;
-    vec3 shafts = texture(shaftTexture, vTexCoord).rgb;
-    vec3 hdr = scene + bloom * bloomStrength + shafts * lightShaftStrength;
+    vec3 hdr = scene;
+    if (bloomStrength > 0.0001) hdr += texture(bloomTexture, vTexCoord).rgb * bloomStrength;
+    if (lightShaftStrength > 0.0001) hdr += texture(shaftTexture, vTexCoord).rgb * lightShaftStrength;
     vec3 mapped = acesToneMap(hdr * exposure);
     mapped = pow(mapped, vec3(1.0 / 2.2));
     fColor = vec4(mapped, 1.0);

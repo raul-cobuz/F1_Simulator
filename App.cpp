@@ -585,9 +585,20 @@ void updateRaceAudio(float dt) {
 void cleanup() {
     RaceAudio::stop();
     shutdownImGui();
-    if (racingLineVAO) glDeleteVertexArrays(1, &racingLineVAO);
-    if (racingLineVBO) glDeleteBuffers(1, &racingLineVBO);
-    if (racingLineShader.shaderProgram) glDeleteProgram(racingLineShader.shaderProgram);
+    sceneAssets.clear();
+    for (auto& asset : carBodies) asset.reset();
+    for (auto& asset : carHelmets) asset.reset();
+    for (auto& asset : carFrontWings) asset.reset();
+    for (auto& asset : carDrsFlaps) asset.reset();
+    for (auto& asset : carWheels) asset.reset();
+    paceCarAsset.reset();
+    crowdAsset.reset();
+    pineTreeAsset.reset();
+    pitBoxAsset.reset();
+    pitMechanicAsset.reset();
+    if (racingLineVAO) { glDeleteVertexArrays(1, &racingLineVAO); racingLineVAO = 0; }
+    if (racingLineVBO) { glDeleteBuffers(1, &racingLineVBO); racingLineVBO = 0; }
+    if (racingLineShader.shaderProgram) { glDeleteProgram(racingLineShader.shaderProgram); racingLineShader.shaderProgram = 0; }
     myWindow.Delete();
 }
 

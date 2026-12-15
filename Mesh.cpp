@@ -33,11 +33,11 @@ namespace gps {
 	}
 
 	/* Mesh drawing function - also applies associated textures */
-	void Mesh::Draw(gps::Shader shader) {
+	void Mesh::Draw(const gps::Shader& shader) {
 		drawInternal(shader, -1);
 	}
 
-	void Mesh::DrawInstanced(gps::Shader shader, GLsizei count) {
+	void Mesh::DrawInstanced(const gps::Shader& shader, GLsizei count) {
 		drawInternal(shader, count < 0 ? instanceCount : count);
 	}
 
@@ -73,36 +73,53 @@ namespace gps {
 		glBindVertexArray(0);
 	}
 
-	void Mesh::drawInternal(gps::Shader shader, GLsizei count) {
+	void Mesh::drawInternal(const gps::Shader& shader, GLsizei count) {
 
 		shader.useShaderProgram();
 
+		const bool bindTextures = shader.hasTextureUniforms();
 		bool hasDiffuse = false;
 		bool hasSpecular = false;
+		GLuint boundMask = 0;
 
-		//set textures
-		for (GLuint i = 0; i < textures.size(); i++) {
+		if (bindTextures) {
+			// Set textures using cached uniform locations on the shader.
+			for (GLuint i = 0; i < textures.size(); i++) {
+				GLint loc = -1;
+				const std::string& type = this->textures[i].type;
+				if (type == "diffuseTexture") {
+					loc = shader.diffuseTextureLoc;
+					hasDiffuse = true;
+				} else if (type == "specularTexture") {
+					loc = shader.specularTextureLoc;
+					hasSpecular = true;
+				} else if (type == "ambientTexture") {
+					loc = shader.ambientTextureLoc;
+				} else {
+					loc = shader.getUniformLocation(type);
+				}
 
-			glActiveTexture(GL_TEXTURE0 + i);
-			glUniform1i(glGetUniformLocation(shader.shaderProgram, this->textures[i].type.c_str()), i);
-			glBindTexture(GL_TEXTURE_2D, this->textures[i].id);
+				if (loc >= 0) {
+					glActiveTexture(GL_TEXTURE0 + i);
+					glUniform1i(loc, i);
+					glBindTexture(GL_TEXTURE_2D, this->textures[i].id);
+					if (i < 32) boundMask |= (1u << i);
+				}
+			}
 
-			hasDiffuse = hasDiffuse || this->textures[i].type == "diffuseTexture";
-			hasSpecular = hasSpecular || this->textures[i].type == "specularTexture";
-		}
-
-		GLuint white = 0;
-		if (!hasDiffuse) {
-			white = getWhiteTexture();
-			glActiveTexture(GL_TEXTURE0 + 6);
-			glBindTexture(GL_TEXTURE_2D, white);
-			glUniform1i(glGetUniformLocation(shader.shaderProgram, "diffuseTexture"), 6);
-		}
-		if (!hasSpecular) {
-			if (white == 0) white = getWhiteTexture();
-			glActiveTexture(GL_TEXTURE0 + 7);
-			glBindTexture(GL_TEXTURE_2D, white);
-			glUniform1i(glGetUniformLocation(shader.shaderProgram, "specularTexture"), 7);
+			GLuint white = 0;
+			if (!hasDiffuse && shader.diffuseTextureLoc >= 0) {
+				white = getWhiteTexture();
+				glActiveTexture(GL_TEXTURE0 + 6);
+				glBindTexture(GL_TEXTURE_2D, white);
+				glUniform1i(shader.diffuseTextureLoc, 6);
+			}
+			if (!hasSpecular && shader.specularTextureLoc >= 0) {
+				if (white == 0) white = getWhiteTexture();
+				glActiveTexture(GL_TEXTURE0 + 7);
+				glBindTexture(GL_TEXTURE_2D, white);
+				glUniform1i(shader.specularTextureLoc, 7);
+			}
 		}
 
 		glBindVertexArray(this->buffers.VAO);
@@ -113,21 +130,24 @@ namespace gps {
 		}
 		glBindVertexArray(0);
 
-        for(GLuint i = 0; i < this->textures.size(); i++) {
+		if (bindTextures) {
+			for (GLuint i = 0; i < this->textures.size(); i++) {
+				if (i >= 32 || (boundMask & (1u << i))) {
+					glActiveTexture(GL_TEXTURE0 + i);
+					glBindTexture(GL_TEXTURE_2D, 0);
+				}
+			}
 
-            glActiveTexture(GL_TEXTURE0 + i);
-            glBindTexture(GL_TEXTURE_2D, 0);
-        }
-
-		if (!hasDiffuse) {
-			glActiveTexture(GL_TEXTURE0 + 6);
-			glBindTexture(GL_TEXTURE_2D, 0);
+			if (!hasDiffuse && shader.diffuseTextureLoc >= 0) {
+				glActiveTexture(GL_TEXTURE0 + 6);
+				glBindTexture(GL_TEXTURE_2D, 0);
+			}
+			if (!hasSpecular && shader.specularTextureLoc >= 0) {
+				glActiveTexture(GL_TEXTURE0 + 7);
+				glBindTexture(GL_TEXTURE_2D, 0);
+			}
+			glActiveTexture(GL_TEXTURE0);
 		}
-		if (!hasSpecular) {
-			glActiveTexture(GL_TEXTURE0 + 7);
-			glBindTexture(GL_TEXTURE_2D, 0);
-		}
-		glActiveTexture(GL_TEXTURE0);
 
     }
 

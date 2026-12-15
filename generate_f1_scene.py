@@ -62,7 +62,6 @@ EXPORTS = [
     "track", "curbs", "barriers", "pit_building", "grandstand", "start_bridge",
     "light_poles", "gravel", "ground", *CAR_BODY_NAMES,
     "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr",
-    "pine_forest",
 ]
 
 WHEEL_POSITIONS = {
@@ -926,8 +925,8 @@ def build_light_poles(nodes):
     return ob, heads
 
 
-def build_pine_forest(nodes):
-    verts, faces = [], []
+def pine_tree_positions(nodes):
+    """Generate Monza tree centers in the circuit generator coordinate system."""
     rng = random.Random(2024)
     inner_offset = BARRIER_OFFSET + 4.0
     outer_offset = BARRIER_OFFSET + 65.0
@@ -959,7 +958,14 @@ def build_pine_forest(nodes):
                 dist_accum += spacing
             dist_accum -= seg_len
 
-    for tx, ty, rot in tree_positions:
+    return tree_positions, rng
+
+
+def build_pine_forest(nodes):
+    # Used for the Blender scene and its bounds. The game uses one instanced tree.
+    tree_positions, rng = pine_tree_positions(nodes)
+    verts, faces = [], []
+    for tx, ty, _ in tree_positions:
         trunk_h = rng.uniform(3.5, 5.0)
         trunk_r = rng.uniform(0.12, 0.18)
         base = len(verts)
@@ -1478,7 +1484,7 @@ def main():
         objs[body_name] = build_car_body(body_name, body_name)
     for name in WHEEL_POSITIONS:
         objs[name] = build_wheel(name)
-    objs["pine_forest"], pine_box = build_pine_forest(nodes)
+    _, pine_box = build_pine_forest(nodes)
 
     for name in EXPORTS:
         mat_key = "wheels" if name.startswith("wheel_") else name

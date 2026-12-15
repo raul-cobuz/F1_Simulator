@@ -4,6 +4,7 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -125,10 +126,14 @@ int main() {
             sessionTick();
             accumulator -= FIXED_DT;
             ++ticks;
+            // sessionTick() can disable fastForwardToPit mid-frame (e.g. upon reaching the pit box).
             if (!fastForwardToPit && simScale > 1.0f) {
                 accumulator = 0.0f;
                 break;
             }
+        }
+        if (accumulator >= FIXED_DT) {
+            accumulator = std::fmod(accumulator, FIXED_DT);
         }
 
         float alpha = accumulator / FIXED_DT;

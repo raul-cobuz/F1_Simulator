@@ -59,8 +59,8 @@ namespace gps {
 
 	    Buffers getBuffers();
 
-	    void Draw(gps::Shader shader);
-	    void DrawInstanced(gps::Shader shader, GLsizei count = -1);
+	    void Draw(const gps::Shader& shader);
+	    void DrawInstanced(const gps::Shader& shader, GLsizei count = -1);
 	    void SetupInstances(const std::vector<glm::mat4>& transforms);
 	    void SetInstanceBuffer(GLuint vbo);
 
@@ -71,7 +71,7 @@ namespace gps {
 
 	    // Initializes all the buffer objects/arrays
 	    void setupMesh();
-	    void drawInternal(gps::Shader shader, GLsizei count);
+	    void drawInternal(const gps::Shader& shader, GLsizei count);
 
     };
 

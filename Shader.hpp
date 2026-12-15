@@ -20,6 +20,8 @@
 #include <fstream>
 #include <sstream>
 #include <iostream>
+#include <string>
+#include <unordered_map>
 
 
 namespace gps {
@@ -27,11 +29,20 @@ namespace gps {
     class Shader {
 
     public:
-        GLuint shaderProgram;
+        GLuint shaderProgram = 0;
+        GLint diffuseTextureLoc = -1;
+        GLint specularTextureLoc = -1;
+        GLint ambientTextureLoc = -1;
+
         void loadShader(std::string vertexShaderFileName, std::string fragmentShaderFileName);
-        void useShaderProgram();
+        void useShaderProgram() const;
+        GLint getUniformLocation(const std::string& name) const;
+        bool hasTextureUniforms() const {
+            return diffuseTextureLoc >= 0 || specularTextureLoc >= 0 || ambientTextureLoc >= 0;
+        }
     
     private:
+        mutable std::unordered_map<std::string, GLint> uniformLocations;
         std::string readShaderFile(std::string fileName);
         void shaderCompileLog(GLuint shaderId);
         void shaderLinkLog(GLuint shaderProgramId);

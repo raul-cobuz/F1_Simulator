@@ -271,6 +271,7 @@ bool floodlightsEnabled = true;
 bool spotlightsEnabled = true;
 bool moonEnabled = true;
 WeatherDirector weather;
+WeatherRadioState weatherRadio{};
 TeamRadio radioChannel;
 RaceAudio::Mix audioMix;
 bool audioReady = false;

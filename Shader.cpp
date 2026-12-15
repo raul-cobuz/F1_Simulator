@@ -91,11 +91,23 @@ namespace gps {
         glDeleteShader(fragmentShader);
         //check linking info
         shaderLinkLog(this->shaderProgram);
+        this->uniformLocations.clear();
+        this->diffuseTextureLoc = glGetUniformLocation(this->shaderProgram, "diffuseTexture");
+        this->specularTextureLoc = glGetUniformLocation(this->shaderProgram, "specularTexture");
+        this->ambientTextureLoc = glGetUniformLocation(this->shaderProgram, "ambientTexture");
     }
     
-    void Shader::useShaderProgram() {
+    void Shader::useShaderProgram() const {
 
         glUseProgram(this->shaderProgram);
+    }
+
+    GLint Shader::getUniformLocation(const std::string& name) const {
+        auto it = this->uniformLocations.find(name);
+        if (it != this->uniformLocations.end()) return it->second;
+        GLint loc = glGetUniformLocation(this->shaderProgram, name.c_str());
+        this->uniformLocations.emplace(name, loc);
+        return loc;
     }
 
 }

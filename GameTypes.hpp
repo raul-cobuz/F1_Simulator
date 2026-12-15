@@ -179,6 +179,7 @@ struct PitCrewSuggestion {
     PitSuggestionReason reason = PitSuggestionReason::None;
     float timer = 0.0f;
     float cooldown = 0.0f;
+    float evalTimer = 0.0f;
     int refusedCompound = -1;
     PitSuggestionReason refusedReason = PitSuggestionReason::None;
     int refusedAtLap = -100;
