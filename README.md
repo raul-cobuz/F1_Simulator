@@ -65,6 +65,12 @@ make clean
 
 *(Opțional, regenerarea asset-urilor 3D și a texturilor: `python3 generate_f1_scene.py && python3 generate_extra_assets.py`.)*
 
+## Reluări instantanee
+
+Apasă **F4** în timpul unei sesiuni sau alege **Instant Replay** din meniul de pauză. Reluarea acoperă până la 12 secunde și urmărește monopostul selectat. Camerele fixe de pe marginea pistei se schimbă automat, inclusiv în tunelul de la Monaco.
+
+Folosește **Space** pentru pauză, **← / →** pentru a sări câte două secunde și butonul **1x / 0.5x** pentru viteză. Poți derula și din cronologie. Apasă **Esc** sau **F4** ca să revii la sesiune din același moment.
+
 ## Controale rapide
 
 | Tastă / Control | Acțiune |

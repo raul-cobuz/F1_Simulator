@@ -126,5 +126,24 @@ int main() {
     pos = {};
     resolveCarCollisions(car, pos, forward, FIXED_DT);
     check(other.speed == 0.0f, "light bump must not launch a stationary AI car");
+    // Straight rear-end contacts must separate both poses and spline positions.
+    for (float closing : {3.f, 4.f, 0.f, -2.f}) {
+        car = CarState{};
+        other = CarState{};
+        car.pose = buildCarPose({0,0,0},0,0,0);
+        other.pose = buildCarPose({4,0,0},0,0,0);
+        car.distance = 100.f;
+        other.distance = 104.f;
+        car.speed = 10.f + closing;
+        other.speed = 10.f;
+        resolveAiImpacts();
+        check(other.pose[3].x - car.pose[3].x >= 4.499f &&
+              other.distance - car.distance >= 4.499f, "AI overlap persisted");
+        const float impulse = 0.5f * std::max(0.f, closing);
+        check(std::abs(car.speed - (10.f + closing - impulse)) < .001f &&
+              std::abs(other.speed - (10.f + impulse)) < .001f, "incorrect AI contact speed");
+        check(car.frontWingDamage == 0 && car.floorDamage == 0 && other.floorDamage == 0,
+              "slow AI contact caused damage");
+    }
     return 0;
 }

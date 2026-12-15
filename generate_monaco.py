@@ -244,7 +244,7 @@ def generate(circuit):
     coords['light_heads_gl'] = [(path[at[k]]+15*Y).tolist() for k in (128,150,21,53,74,99)]
     coords['aabb'] = {k:coords['aabb'][k] for k in ('pit_building','start_bridge','start_bridge_pillars')}
     coords['aabb']['barrier_segments'] = boxes
-    coords['track'].update(width=10.4,length=circuit['length'],drs_zone_gl={
+    coords['track'].update(width=10.4,length=circuit['length'],tv_tunnel=[at[k]/len(path) for k in (40,48)],drs_zone_gl={
         k:path[int(f*len(path))].tolist() for k,f in zip(('detection','start','end'),circuit['drs'])})
     (out/'scene_coords.json').write_text(json.dumps(coords,separators=(',',':'))+'\n')
     scenery(city,path,at,tangent,right)

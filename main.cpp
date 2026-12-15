@@ -106,62 +106,68 @@ int main() {
               << "U: next pit tyres | Y: box this lap / accept pit call | 6 / Backspace: refuse pit call | I: radio report\n"
               << "P: camera tour | 1/2/3: solid/wire/points | 4: flat/smooth | Z/X: scale car\n"
               << "K: floodlights | L: car spotlight | F: fog | -/=: fog density\n"
-              << "O: bloom | [ / ]: exposure | T: sky time | H: UI panel | J: live timing | N: mute audio | Esc: quit" << std::endl;
+              << "O: bloom | [ / ]: exposure | T: sky time | H: UI panel | J: live timing | F4: instant replay | N: mute audio | Esc: quit" << std::endl;
 
     glCheckError();
 
     lastFrameTime = (float)glfwGetTime();
-    float accumulator = 0.0f;
+    // Accumulate fractional ticks to avoid rounding down a full 0.1 s frame.
+    double pendingTicks = 0.0;
 
     while (!glfwWindowShouldClose(myWindow.getWindow())) {
         float now = (float)glfwGetTime();
         deltaTime = std::min(now - lastFrameTime, 0.1f);
         lastFrameTime = now;
-        float simScale = (fastForwardToPit && !pauseMenuOpen && carsMoving) ? 8.0f : 1.0f;
-        accumulator += deltaTime * simScale;
-
-        int maxTicks = fastForwardToPit ? 24 : 8;
-        int ticks = 0;
-        while (accumulator >= FIXED_DT && ticks < maxTicks) {
-            sessionTick();
-            accumulator -= FIXED_DT;
-            ++ticks;
-            // sessionTick() can disable fastForwardToPit mid-frame (e.g. upon reaching the pit box).
-            if (!fastForwardToPit && simScale > 1.0f) {
-                accumulator = 0.0f;
-                break;
+        if (Replay::active()) {
+            Replay::update(deltaTime);
+        } else {
+            const int simScale = (fastForwardToPit && !pauseMenuOpen && carsMoving) ? 8 : 1;
+            pendingTicks += double(deltaTime) * TICKS_PER_SECOND * simScale;
+            const int maxTicks = (TICKS_PER_SECOND / 10) * simScale;
+            int ticks = 0;
+            while (pendingTicks >= 1.0 && ticks < maxTicks) {
+                const SessionPhase tickPhase = phase;
+                sessionTick();
+                Replay::recordTick(tickPhase);
+                pendingTicks -= 1.0;
+                ++ticks;
+                // sessionTick() can disable fastForwardToPit mid-frame (e.g. upon reaching the pit box).
+                if (!fastForwardToPit && simScale > 1) {
+                    pendingTicks = 0.0;
+                    break;
+                }
             }
-        }
-        if (accumulator >= FIXED_DT) {
-            accumulator = std::fmod(accumulator, FIXED_DT);
-        }
+            const float alpha = static_cast<float>(std::min(pendingTicks, 1.0));
+            for (CarState& state : cars) {
+                interpolateCarRenderState(state, alpha);
+            }
 
-        float alpha = accumulator / FIXED_DT;
-        for (CarState& state : cars) {
-            interpolateCarRenderState(state, alpha);
+            updateCamera(deltaTime);
         }
-
-        updateCamera(deltaTime);
         updateRaceAudio(deltaTime);
         renderScene(deltaTime);
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        if (phase == SessionPhase::Qualifying || phase == SessionPhase::Racing || phase == SessionPhase::Practice) {
-            if (showUI) renderUI();
-            renderLiveTiming();
-            renderBroadcastHud();
-            renderPowertrainHud();
+        if (Replay::active()) {
+            renderReplayHud();
+        } else {
+            if (phase == SessionPhase::Qualifying || phase == SessionPhase::Racing || phase == SessionPhase::Practice) {
+                if (showUI) renderUI();
+                renderLiveTiming();
+                renderBroadcastHud();
+                renderPowertrainHud();
+            }
+            if (phase == SessionPhase::Qualifying || phase == SessionPhase::Grid ||
+                phase == SessionPhase::Racing || phase == SessionPhase::Practice) {
+                radioChannel.update(deltaTime, !audioMix.muted && audioMix.master > 0);
+                renderRadioBanner();
+            }
+            renderGrandPrix();
+            renderRaceAlertsHud();
+            renderPauseMenu();
         }
-        if (phase == SessionPhase::Qualifying || phase == SessionPhase::Grid ||
-            phase == SessionPhase::Racing || phase == SessionPhase::Practice) {
-            radioChannel.update(deltaTime, !audioMix.muted && audioMix.master > 0);
-            renderRadioBanner();
-        }
-        renderGrandPrix();
-        renderRaceAlertsHud();
-        renderPauseMenu();
         ImGui::Render();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, fbWidth, fbHeight);

@@ -1,5 +1,20 @@
 #include "Game.hpp"
 
+namespace {
+SessionPhase scenePhase() { return Replay::active() ? Replay::scene().phase : phase; }
+float sceneRain() { return Replay::active() ? Replay::scene().rain : weather.rain; }
+float sceneWetness() { return Replay::active() ? Replay::scene().wetness : trackWetness; }
+float sceneSkyHour() { return Replay::active() ? Replay::scene().skyHour : skyTime; }
+bool showSafetyCar() {
+    return Replay::active() ? Replay::scene().safetyCarVisible
+                            : phase == SessionPhase::Racing &&
+                              (control.flag == ControlFlag::SafetyCar || control.flag == ControlFlag::Returning);
+}
+glm::mat4 sceneSafetyCarPose() {
+    return Replay::active() ? Replay::scene().safetyCar : safetyCarPose();
+}
+}
+
 void initTrackLights() {
     trackLights.clear();
     if (lapLength <= 0.0f) return;
@@ -77,8 +92,9 @@ void updateLighting(const glm::mat4& viewMatrix) {
         lightPosRadius.emplace_back(pitStations[i] + glm::vec3(0,3.9f,0), 16.f);
         lightColorIntensity.emplace_back(currentPitSignalColor(i)*0.42f, 1.f);
     }
-    if (phase == SessionPhase::Grid && litStartLights > 0) {
-        float strength = 0.6f + 0.55f * litStartLights;
+    const int lights = Replay::active() ? Replay::scene().startLights : litStartLights;
+    if (scenePhase() == SessionPhase::Grid && lights > 0) {
+        float strength = 0.6f + 0.55f * lights;
         lightPosRadius.emplace_back(glm::vec3(0.0f, 7.6f, 40.0f), 60.0f);
         lightColorIntensity.emplace_back(glm::vec3(2.8f, 0.14f, 0.08f) * strength, 1.0f);
     }
@@ -175,14 +191,14 @@ glm::vec3 currentFogColor() {
 }
 
 void updateSky(float dt) {
-    if (skyAnimated) {
+    if (skyAnimated && !Replay::active()) {
         skyTime = std::fmod(skyTime + dt * skyTimeScale, 24.0f);
         if (skyTime < 0.0f) skyTime += 24.0f;
     }
     cloudTime += dt * 0.01f;
 
     const float twoPi = 2.0f * 3.14159265f;
-    float angle = (skyTime - 6.0f) / 24.0f * twoPi;
+    float angle = (sceneSkyHour() - 6.0f) / 24.0f * twoPi;
     float elevation = std::sin(angle);
     float horizontal = std::cos(angle);
     float azimuth = angle + 0.6f;
@@ -336,19 +352,19 @@ void updateRainParticles(float dt) {
         }
     }
 
-    if (trackWetness < 0.02f || !carsMoving) {
+    if (sceneWetness() < 0.02f || (!carsMoving && !Replay::active())) {
         sprayAccumulator.fill(0.0f);
         return;
     }
 
     for (int c = 0; c < CAR_COUNT; ++c) {
-        CarState& state = cars[c];
+        const CarState& state = Replay::sceneCars()[c];
         float speed = std::abs(state.speed);
         if (speed < 8.3f) {
             sprayAccumulator[c] = 0.0f;
             continue;
         }
-        sprayAccumulator[c] += dt * (speed - 8.0f) * 1.5f * trackWetness;
+        sprayAccumulator[c] += dt * (speed - 8.0f) * 1.5f * sceneWetness();
         int guard = 0;
         while (sprayAccumulator[c] >= 1.0f && guard++ < 8) {
             sprayAccumulator[c] -= 1.0f;
@@ -536,7 +552,8 @@ void postProcess() {
     GLuint sceneTex = hdrColorTex;
 
     // Screen-space reflections on the wet surface.
-    if (ssrEnabled) {
+    const float wetness = sceneWetness();
+    if (ssrEnabled && wetness >= 0.02f) {
         glBindFramebuffer(GL_FRAMEBUFFER, ssrFBO);
         glViewport(0, 0, fbWidth, fbHeight);
         ssrShader.useShaderProgram();
@@ -545,7 +562,7 @@ void postProcess() {
         glUniformMatrix4fv(ssrViewLoc, 1, GL_FALSE, glm::value_ptr(view));
         glUniform3fv(ssrSkyColorLoc, 1, glm::value_ptr(currentFogColor()));
         glUniform3fv(ssrCameraPosLoc, 1, glm::value_ptr(myCamera.getPosition()));
-        glUniform1f(ssrWetnessLoc, glm::mix(0.35f, 1.0f, trackWetness));
+        glUniform1f(ssrWetnessLoc, wetness);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, sceneTex);
         glUniform1i(ssrSceneLoc, 0);
@@ -691,7 +708,7 @@ void renderSkybox() {
     glUniform3fv(skyMoonColorLoc, 1, glm::value_ptr(moonColor));
     glUniform1f(skyTimeLoc, (float)glfwGetTime());
     glUniform1f(skyCloudTimeLoc, cloudTime);
-    glUniform1f(skyStarRotationLoc, skyTime / 24.0f * 6.2831853f);
+    glUniform1f(skyStarRotationLoc, sceneSkyHour() / 24.0f * 6.2831853f);
     glUniform1f(skyPollutionLoc, 1.0f);
 
     glBindVertexArray(skyboxVAO);
@@ -726,7 +743,7 @@ void updateRain(float dt) {
         if (drop.y <= 0.0f) {
             float dx = drop.x - cam.x;
             float dz = drop.z - cam.z;
-            if (dx * dx + dz * dz < 30.0f * 30.0f && random01(rng) < 0.18f * weather.rain) {
+            if (dx * dx + dz * dz < 30.0f * 30.0f && random01(rng) < 0.18f * sceneRain()) {
                 spawnRainParticle(glm::vec3(drop.x, 0.03f, drop.z),
                                   glm::vec3((random01(rng) - 0.5f) * 1.2f,
                                             0.6f + random01(rng) * 1.0f,
@@ -902,7 +919,7 @@ void setLightUniforms() {
     glm::vec3 ambient = glm::mix(glm::vec3(0.05f, 0.06f, 0.09f), glm::vec3(0.24f, 0.27f, 0.33f), dayFactor);
     glUniform3fv(ambientColorLoc, 1, glm::value_ptr(ambient));
 
-    const CarState& focus = cars[focusedCar];
+    const CarState& focus = Replay::sceneCars()[Replay::active() ? Replay::driver() : focusedCar];
     glm::vec3 forward = glm::normalize(glm::vec3(focus.renderPose[0][0], 0.0f, focus.renderPose[0][2]));
     glm::vec3 carPosition(focus.renderPose[3]);
     glm::vec3 spotPosition = carPosition + forward * (3.2f * focus.scale) + glm::vec3(0.0f, 0.8f * focus.scale, 0.0f);
@@ -932,7 +949,7 @@ void renderShadowPass() {
     for (const auto& asset : sceneAssets) {
         drawDepth(asset->model, asset->transform);
     }
-    if (neutralised() && (control.flag == ControlFlag::SafetyCar || control.flag == ControlFlag::Returning)) drawDepth(paceCarAsset->model,safetyCarPose());
+    if (showSafetyCar()) drawDepth(paceCarAsset->model,sceneSafetyCarPose());
     for (int i = 0; i < TEAM_COUNT; ++i) {
         glm::mat4 box = glm::translate(glm::mat4(1), glm::vec3(pitStations[i].x,0,0));
         std::array<glm::mat4,4> crew;
@@ -948,9 +965,9 @@ void renderShadowPass() {
         glUniform1i(depthUseInstancingLoc, 0);
     }
     for (int c = 0; c < CAR_COUNT; ++c) {
-        if (cars[c].retired) continue;
-        if (phase == SessionPhase::Qualifying && c != selectedDriver) continue;
-        const CarState& state = cars[c];
+        if (Replay::sceneCars()[c].retired) continue;
+        if (scenePhase() == SessionPhase::Qualifying && c != selectedDriver) continue;
+        const CarState& state = Replay::sceneCars()[c];
         int liv = std::clamp(state.liveryIndex, 0, (int)carBodies.size() - 1);
         if (carBodies[liv]) drawDepth(carBodies[liv]->model, state.bodyTransform);
         if (state.frontWingDamage < 1.f && carFrontWings[liv]) drawDepth(carFrontWings[liv]->model, state.bodyTransform);
@@ -987,7 +1004,7 @@ void renderRain() {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
-    glDrawArrays(GL_LINES, 0, 2 * static_cast<int>(RAIN_COUNT * weather.rain));
+    glDrawArrays(GL_LINES, 0, 2 * static_cast<int>(RAIN_COUNT * sceneRain()));
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glBindVertexArray(0);
@@ -1091,9 +1108,9 @@ void initRacingLine() {
 }
 
 void renderRacingLine() {
-    if (!driveMode || !showRacingLine || lapLength <= 0.0f || isPitting(cars[focusedCar])) return;
+    if (Replay::active() || !driveMode || !showRacingLine || lapLength <= 0.0f || isPitting(cars[focusedCar])) return;
 
-    RacingLineMesh mesh = buildRacingLine(cars[focusedCar], trackWetness);
+    RacingLineMesh mesh = buildRacingLine(cars[focusedCar], sceneWetness());
     racingLineShader.useShaderProgram();
     glm::mat4 viewProjection = renderProjection * view;
     glUniformMatrix4fv(racingLineViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(viewProjection));
@@ -1128,10 +1145,11 @@ void renderScene(float dt) {
     };
     glm::vec2 jitter(0.0f);
     if (taaEnabled) jitter = (halton[jitterFrame++ % 8] * 2.0f - 1.0f) / glm::vec2(fbWidth, fbHeight);
-    glm::mat4 baseProjection = onboard()
-        ? glm::perspective(glm::radians(64.f + 5.f * headMotion.speedFraction),
-                           float(fbWidth) / float(fbHeight), 0.035f, 2000.f)
-        : projection;
+    glm::mat4 baseProjection = projection;
+    if (Replay::active() || onboard()) {
+        const float fov = Replay::active() ? Replay::fieldOfView() : 64.f + 5.f * headMotion.speedFraction;
+        baseProjection = glm::perspective(glm::radians(fov), float(fbWidth) / float(fbHeight), 0.035f, 2000.f);
+    }
     renderProjection = baseProjection;
     renderProjection[2][0] += jitter.x;
     renderProjection[2][1] += jitter.y;
@@ -1183,7 +1201,7 @@ void renderScene(float dt) {
     glUniform1i(fogEnabledLoc, fogEnabled ? 1 : 0);
     glm::vec3 sceneFog = currentFogColor();
     glUniform3fv(fogColorLoc, 1, glm::value_ptr(sceneFog));
-    glUniform1f(wetnessLoc, trackWetness);
+    glUniform1f(wetnessLoc, sceneWetness());
     glUniform2i(sceneTileGridLoc, LIGHT_TILE_X, LIGHT_TILE_Y);
     glUniform2f(sceneTilePixelSizeLoc, (float)fbWidth / LIGHT_TILE_X, (float)fbHeight / LIGHT_TILE_Y);
     setLightUniforms();
@@ -1210,9 +1228,10 @@ void renderScene(float dt) {
         drawLit(asset->model, asset->transform, glm::vec3(1.0f), 0.0f, relief ? 0.03f : 0.0f,
                 asset->name == "tunnel_lights" ? glm::vec3(3.f, 2.45f, 1.65f) : glm::vec3(0));
     }
-    if (neutralised() && (control.flag == ControlFlag::SafetyCar || control.flag == ControlFlag::Returning)) {
-        float beacon = std::fmod(raceTime,.48)<.24 ? 4.f : .2f;
-        glm::mat4 scPose = safetyCarPose();
+    if (showSafetyCar()) {
+        const double clock = Replay::active() ? Replay::scene().raceClock : raceTime;
+        float beacon = std::fmod(clock, .48) < .24 ? 4.f : .2f;
+        glm::mat4 scPose = sceneSafetyCarPose();
         drawLit(paceCarAsset->model, scPose, glm::vec3(.72f), .2f, 0, glm::vec3(beacon, .4f*beacon, .01f),
                 prevSafetyCarValid ? &prevSafetyCar : &scPose);
         prevSafetyCar = scPose;
@@ -1268,10 +1287,10 @@ void renderScene(float dt) {
     glUniform1f(objectAlphaLoc, 1.0f);
     float timeNow = (float)glfwGetTime();
     auto drawCar = [&](int c, bool ghost) {
-        const CarState& state = cars[c];
+        const CarState& state = Replay::sceneCars()[c];
         int liv = std::clamp(state.liveryIndex, 0, (int)carBodies.size() - 1);
         glm::vec3 carPos(state.renderPose[3]);
-        bool rainOrPitLight = !ghost && ((weather.rain > 0.06f || trackWetness > 0.15f) || state.pitStopActive || isInsidePitLane(carPos));
+        bool rainOrPitLight = !ghost && ((sceneRain() > 0.06f || sceneWetness() > 0.15f) || state.pitStopActive || isInsidePitLane(carPos));
         glm::vec3 rainLightEmissive(0.0f);
         if (rainOrPitLight) {
             float strobePhase = std::fmod(timeNow * 3.8f + c * 0.23f, 1.0f);
@@ -1285,7 +1304,7 @@ void renderScene(float dt) {
         }
         if (state.frontWingDamage < 1.f && carFrontWings[liv])
             drawLit(carFrontWings[liv]->model, state.bodyTransform, state.accentColor, state.accentMix, 0.0f, glm::vec3(0.0f), prevBodyPtr);
-        if (carHelmets[liv] && (c != focusedCar || followView != FollowView::Cockpit)) {
+        if (carHelmets[liv] && (Replay::active() || c != focusedCar || followView != FollowView::Cockpit)) {
             drawLit(carHelmets[liv]->model, state.bodyTransform, state.helmetAccentColor, state.helmetAccentMix, 0.0f, glm::vec3(0.0f), prevBodyPtr);
         }
         if (carDrsFlaps[liv]) {
@@ -1305,7 +1324,7 @@ void renderScene(float dt) {
     };
 
     for (int c = 0; c < CAR_COUNT; ++c) {
-        if (cars[c].retired || (phase == SessionPhase::Qualifying && c != selectedDriver)) {
+        if (Replay::sceneCars()[c].retired || (scenePhase() == SessionPhase::Qualifying && c != selectedDriver)) {
             prevCarValid[c] = false;
             continue;
         }
@@ -1316,13 +1335,13 @@ void renderScene(float dt) {
     const GLenum hdrColorBright[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
     glDrawBuffers(2, hdrColorBright);
 
-    if (phase == SessionPhase::Qualifying && showGhostCars) {
+    if (scenePhase() == SessionPhase::Qualifying && showGhostCars) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
         glUniform1f(objectAlphaLoc, 0.30f);
         for (int c = 0; c < CAR_COUNT; ++c) {
-            if (c == selectedDriver || !qualiActive[c] || cars[c].retired) continue;
+            if (c == selectedDriver || !qualiActive[c] || Replay::sceneCars()[c].retired) continue;
             drawCar(c, true);
         }
         glUniform1f(objectAlphaLoc, 1.0f);
@@ -1333,11 +1352,12 @@ void renderScene(float dt) {
 
     renderSkybox();
     renderRacingLine();
-    if (weather.rain > 0.002f) {
-        updateRain(dt);
+    const float weatherDt = Replay::active() ? (Replay::playing() ? dt * (Replay::slowMotion() ? 0.5f : 1.f) : 0.f) : dt;
+    if (sceneRain() > 0.002f) {
+        if (weatherDt > 0.f) updateRain(weatherDt);
         renderRain();
     }
-    updateRainParticles(dt);
+    if (weatherDt > 0.f) updateRainParticles(weatherDt);
     renderRainParticles();
 
     postProcess();

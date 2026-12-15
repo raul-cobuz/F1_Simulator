@@ -39,7 +39,8 @@ inline constexpr float DRIVE_HANDBRAKE_DRAG = 16.0f;
 inline constexpr float REVERSE_ENGAGE_DELAY = 0.2f;
 inline constexpr float AI_ACCEL = 25.0f;
 inline constexpr float AI_BRAKE = 46.0f;
-inline constexpr float FIXED_DT = 1.0f / 120.0f;
+inline constexpr int TICKS_PER_SECOND = 120;
+inline constexpr float FIXED_DT = 1.0f / TICKS_PER_SECOND;
 
 struct Aabb {
     glm::vec3 min{0.0f};
@@ -73,6 +74,7 @@ struct SceneCoords {
         {-1.5f, 0.36f, -0.95f},
         {-1.5f, 0.36f, 0.95f}
     }};
+    std::array<float, 2> tvTunnel{}; // Lap fractions at the tunnel portals.
     std::vector<glm::vec3> waypoints;
 };
 

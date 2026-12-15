@@ -7,6 +7,7 @@
 #include "CarPhysics.hpp"
 #include "PitStop.hpp"
 #include "Race.hpp"
+#include "Replay.hpp"
 #include "Rendering.hpp"
 #include "UI.hpp"
 #include "Session.hpp"

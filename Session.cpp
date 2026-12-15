@@ -149,6 +149,7 @@ void syncHeldDriveKeys() {
 }
 
 void enterMenu() {
+    Replay::clear();
     phase = SessionPhase::Menu;
     pauseMenuOpen = false;
     fastForwardToPit = false;
@@ -244,6 +245,7 @@ void retireCar(int carIndex, const char* reason) {
 }
 
 void startQualifyingRound(int round) {
+    Replay::clear();
     pauseMenuOpen = false;
     fastForwardToPit = false;
     pitSuggestion = {};
@@ -560,6 +562,7 @@ void restartSuspendedRace() {
 }
 
 void startSession(bool practice, bool resetGridOrder) {
+    Replay::clear();
     pauseMenuOpen = false;
     fastForwardToPit = false;
     pitSuggestion = {};

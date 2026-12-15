@@ -37,7 +37,7 @@ void windowResizeCallback(GLFWwindow* window, int width, int height) {
 }
 
 void mouseCallback(GLFWwindow* window, double xpos, double ypos) {
-    if (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse) return;
+    if (Replay::active() || (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse)) return;
     if (!cursorDisabled || !glfwGetWindowAttrib(window, GLFW_FOCUSED)) {
         firstMouse = true;
         return;
@@ -73,6 +73,22 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
     }
 
     if (action != GLFW_PRESS) return;
+
+    if (Replay::active()) {
+        switch (key) {
+        case GLFW_KEY_ESCAPE:
+        case GLFW_KEY_F4: Replay::stop(); break;
+        case GLFW_KEY_SPACE: Replay::togglePlayback(); break;
+        case GLFW_KEY_LEFT: Replay::seek(Replay::elapsed() - 2.f); break;
+        case GLFW_KEY_RIGHT: Replay::seek(Replay::elapsed() + 2.f); break;
+        default: break;
+        }
+        return;
+    }
+    if (key == GLFW_KEY_F4) {
+        Replay::start();
+        return;
+    }
 
     if (key == GLFW_KEY_ESCAPE) {
         if (phase == SessionPhase::Garage) {
@@ -523,30 +539,33 @@ void updateCamera(float dt) {
 
 void updateRaceAudio(float dt) {
     if (!audioReady) return;
-    const auto& car = cars[focusedCar];
+    const bool replay = Replay::active();
+    const int audioDriver = replay ? Replay::driver() : focusedCar;
+    const auto& displayCars = Replay::sceneCars();
+    const auto& car = displayCars[audioDriver];
     glm::vec3 listener = myCamera.getPosition(), source(car.renderPose[3]);
     float distance = glm::distance(listener, source);
-    bool external = cameraTour || (followView == FollowView::Free);
+    bool external = replay || cameraTour || (followView == FollowView::Free);
     static int lastDriver = -1;
     static bool lastExternal = false;
     static float previousDistance = 0;
     RaceAudio::Frame frame;
-    frame.driver = focusedCar;
+    frame.driver = audioDriver;
     frame.mix = audioMix;
     frame.radioTone = radioChannel.toneSequence;
     frame.startTone = startBeepSeq;
     frame.startToneHz = startBeepHz;
     if (external) {
         frame.proximity = 1.0f / (1 + distance * 0.025f);
-        if (lastDriver == focusedCar && lastExternal && dt > 0) {
+        if (lastDriver == audioDriver && lastExternal && dt > 0) {
             float radialSpeed = (distance - previousDistance) / dt;
             if (std::abs(radialSpeed) < 120) frame.doppler = glm::clamp(343.f/(343.f+radialSpeed),0.89f,1.12f);
         }
     }
-    lastDriver = focusedCar;
+    lastDriver = audioDriver;
     lastExternal = external;
     previousDistance = distance;
-    if (carsMoving) {
+    if (replay ? Replay::playing() : carsMoving) {
         frame.speed = groundSpeed(car);
         frame.rpm = car.rpm;
         frame.gear = car.gear;
@@ -554,16 +573,17 @@ void updateRaceAudio(float dt) {
             frame.throttle = car.audioThrottle;
             frame.slip = car.audioSlip;
         }
-        frame.water = std::max(trackWetness, weather.rain);
+        frame.water = replay ? std::max(Replay::scene().wetness, Replay::scene().rain)
+                             : std::max(trackWetness, weather.rain);
         glm::vec3 velocity = (glm::vec3(car.pose[3])-car.prev.position)/FIXED_DT;
-        for (const auto& other : cars) {
+        for (const auto& other : displayCars) {
             glm::vec3 pos(other.renderPose[3]);
             if (other.pitStopActive) {
                 float p = other.pitStopTimer / other.pitServiceDuration;
                 frame.gun = std::max(frame.gun, glm::smoothstep(0.20f,0.28f,p)*(1-glm::smoothstep(0.70f,0.78f,p))
                           / (1+0.07f*glm::distance(pos,listener)));
             }
-            if (&other == &car || phase == SessionPhase::Qualifying) continue;
+            if (replay || &other == &car || phase == SessionPhase::Qualifying) continue;
             float relative = glm::length((glm::vec3(other.pose[3])-other.prev.position)/FIXED_DT - velocity);
             if (relative > 120) continue; // Ignore repositioning.
             float near = 1-glm::smoothstep(2.f,20.f,glm::distance(source,pos));
@@ -571,14 +591,15 @@ void updateRaceAudio(float dt) {
                                              * glm::smoothstep(15.f,32.f,std::max(frame.speed,groundSpeed(other))));
         }
     }
-    if (phase == SessionPhase::Grid || clutchHeld) {
+    if (!replay && (phase == SessionPhase::Grid || clutchHeld)) {
         frame.freeRevs = gridRevs;
         frame.rpm = ENGINE_IDLE_RPM + (ENGINE_REDLINE_RPM - ENGINE_IDLE_RPM) * gridRevs;
         frame.gear = cars[focusedCar].gear;
         frame.throttle = pressedKeys[GLFW_KEY_W] ? 1.f : 0.f;
     }
-    if (pauseMenuOpen || phase == SessionPhase::Menu || phase == SessionPhase::Garage || phase == SessionPhase::RaceSetup ||
-        phase == SessionPhase::QualiResults || phase == SessionPhase::Finished) frame.mix.muted = true;
+    if (replay ? !Replay::playing() :
+        (pauseMenuOpen || phase == SessionPhase::Menu || phase == SessionPhase::Garage || phase == SessionPhase::RaceSetup ||
+         phase == SessionPhase::QualiResults || phase == SessionPhase::Finished)) frame.mix.muted = true;
     RaceAudio::submit(frame);
 }
 

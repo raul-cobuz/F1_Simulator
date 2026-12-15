@@ -862,6 +862,9 @@ void renderUI() {
     if (ImGui::Button("Next camera (V)")) cycleFollowView();
     ImGui::SameLine();
     if (phase == SessionPhase::Practice && ImGui::Button(cameraTour ? "Stop Presentation Tour" : "Presentation Tour")) toggleCameraTour();
+    ImGui::BeginDisabled(!Replay::canStart());
+    if (ImGui::Button("Instant Replay (F4)")) Replay::start();
+    ImGui::EndDisabled();
     const char* restartBtn = phase == SessionPhase::Qualifying ? "Restart Qualifying"
                            : phase == SessionPhase::Practice   ? "Restart Practice"
                                                                : "Restart Race";
@@ -1132,7 +1135,7 @@ void renderGrandPrix() {
         }
         if (ImGui::Button("Free Practice / Explore Circuit", ImVec2(-1, 28))) startSession(true);
         ImGui::Spacing();
-        ImGui::TextDisabled("Grid: W tune RPM into green zone | Left Ctrl clutch | V camera | F2 menu");
+        ImGui::TextDisabled("Grid: W RPM | Left Ctrl clutch | V camera | F4 replay | F2 menu");
         ImGui::End();
         return;
     }
@@ -1479,6 +1482,9 @@ void renderGrandPrix() {
                 ImGui::EndTable();
             }
             ImGui::Spacing();
+            ImGui::BeginDisabled(!Replay::canStart());
+            if (ImGui::Button("Instant Replay (F4)", ImVec2(-1.0f, 34.0f))) Replay::start();
+            ImGui::EndDisabled();
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.10f, 0.09f, 1.0f));
             if (ImGui::Button("PROCEED TO STARTING GRID (LIGHTS OUT)", ImVec2(320.0f, 38.0f))) {
                 startSession(false, false);
@@ -1600,6 +1606,9 @@ void renderGrandPrix() {
             ImGui::EndTable();
         }
         ImGui::Spacing();
+        ImGui::BeginDisabled(!Replay::canStart());
+        if (ImGui::Button("Instant Replay (F4)", ImVec2(-1.0f, 34.0f))) Replay::start();
+        ImGui::EndDisabled();
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.10f, 0.09f, 1.0f));
         if (ImGui::Button("Restart Grand Prix", ImVec2(260.0f, 34.0f))) startSession(false, false);
         ImGui::PopStyleColor();
@@ -1760,6 +1769,33 @@ void renderGrandPrix() {
     ImGui::End();
 }
 
+void renderReplayHud() {
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, display.y - 22.f), ImGuiCond_Always, ImVec2(0.5f, 1.f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(460.f, display.x - 24.f), 0.f));
+    ImGui::SetNextWindowBgAlpha(0.92f);
+    ImGui::Begin("##InstantReplay", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                 ImGuiWindowFlags_AlwaysAutoResize);
+    const auto& driver = CAR_SETUPS[Replay::driver()];
+    ImGui::TextColored(ImVec4(1.f, 0.35f, 0.2f, 1.f), "INSTANT REPLAY");
+    ImGui::SameLine();
+    ImGui::TextDisabled("TV %02d   #%d %s", Replay::cameraNumber(), driver.driverNumber, driver.driverName);
+
+    float time = Replay::elapsed();
+    ImGui::SetNextItemWidth(-1.f);
+    if (ImGui::SliderFloat("##ReplayTime", &time, 0.f, Replay::duration(), "%.1f s", ImGuiSliderFlags_NoInput))
+        Replay::seek(time);
+
+    if (ImGui::Button(Replay::playing() ? "Pause" : "Play", ImVec2(58.f, 0.f))) Replay::togglePlayback();
+    ImGui::SameLine();
+    if (ImGui::Button(Replay::slowMotion() ? "0.5x" : "1x", ImVec2(48.f, 0.f)))
+        Replay::setSlowMotion(!Replay::slowMotion());
+    ImGui::SameLine();
+    if (ImGui::Button("Return to session (Esc)")) Replay::stop();
+    ImGui::TextDisabled("Space  Play / Pause     Left / Right  Seek 2 s");
+    ImGui::End();
+}
+
 void renderPauseMenu() {
     if (!pauseMenuOpen) return;
     if (phase != SessionPhase::Grid && phase != SessionPhase::Racing &&
@@ -1825,6 +1861,9 @@ void renderPauseMenu() {
         setPauseMenuOpen(false);
     }
     ImGui::PopStyleColor(3);
+    ImGui::BeginDisabled(!Replay::canStart());
+    if (ImGui::Button("INSTANT REPLAY (F4)", ImVec2(-1, 34))) Replay::start();
+    ImGui::EndDisabled();
 
     ImGui::Spacing();
     const char* restartLabel = phase == SessionPhase::Qualifying ? "RESTART QUALIFYING"

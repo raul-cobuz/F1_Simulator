@@ -53,6 +53,7 @@ add_library(game_core STATIC
     Race.cpp
     RaceAudio.cpp
     Rendering.cpp
+    Replay.cpp
     Session.cpp
     Shader.cpp
     stb_image.cpp
@@ -107,6 +108,10 @@ if(BUILD_TESTING)
     add_executable(setup_tests tests/test_setup.cpp)
     target_link_libraries(setup_tests PRIVATE game_core)
     add_test(NAME setup_tests COMMAND setup_tests)
+    add_executable(replay_tests tests/test_replay.cpp)
+    target_link_libraries(replay_tests PRIVATE game_core)
+    add_test(NAME replay_tests COMMAND replay_tests)
+    set_tests_properties(replay_tests PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_executable(race_experience_tests tests/test_race_experience.cpp)
     target_link_libraries(race_experience_tests PRIVATE game_core)
     add_test(NAME race_experience_tests COMMAND race_experience_tests)

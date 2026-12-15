@@ -125,6 +125,7 @@ void initCars() {
 }
 
 void selectCircuit(int index) {
+    Replay::clear();
     const auto& catalog = circuitCatalog();
     const bool fullDistance = raceLaps == catalog.at(selectedCircuit).fullLaps;
     selectedCircuit = index;

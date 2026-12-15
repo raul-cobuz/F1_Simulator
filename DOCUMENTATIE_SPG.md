@@ -1,4 +1,4 @@
-# Documentația Proiectului — Simulator 3D F1 Night Circuit (OpenGL)
+# Documentația Proiectului — Simulator 3D Formula 1 Multi-Circuit (OpenGL)
 
 ---
 
@@ -15,7 +15,7 @@
     - [4.1.2. Motivarea abordării alese](#412-motivarea-abordării-alese)
   - [4.2. Modelul grafic](#42-modelul-grafic)
   - [4.3. Structuri de date](#43-structuri-de-date)
-  - [4.4. Ierarhia de clase](#44-ierarhia-de-clase)
+  - [4.4. Ierarhia de clase și module](#44-ierarhia-de-clase-și-module)
 - [5. Prezentarea interfeței grafice utilizator / manual de utilizare](#5-prezentarea-interfeței-grafice-utilizator--manual-de-utilizare)
 - [6. Concluzii și dezvoltări ulterioare](#6-concluzii-și-dezvoltări-ulterioare)
 - [7. Referințe](#7-referințe)
@@ -24,9 +24,11 @@
 
 ## 2. Prezentarea temei
 
-Proiectul reprezintă o aplicație grafică interactivă 3D dezvoltată în **C++17** și **OpenGL Core Profile (4.1 / 4.3)** [1] ce simulează un **circuit de Formula 1 pe timp de noapte** (*F1 Night Circuit*). Scena integrează un circuit închis cu geometrie curbată continuă (generată prin spline-uri Catmull-Rom [11]), infrastructură completă de cursă (clădirea boxelor, zonă de *Pit Box*, tribună cu spectatori, portal de start/sosire, turn de control, panouri publicitare, vegetație) și patru monoposturi de Formula 1 care concurează autonom sau sub controlul direct al utilizatorului (`Drive Mode`).
+Proiectul reprezintă o aplicație grafică interactivă 3D dezvoltată în **C++17** și **OpenGL 4.1 Core Profile** [1] ce simulează un campionat de **Formula 1 (sezonul 2026)** pe trei circuite reale: **Autodromo Nazionale Monza**, **Silverstone Circuit** și **Circuit de Monaco**. Scena integrează trasee închise cu geometrie curbată continuă (generate prin spline-uri Catmull-Rom [11] din coordonate geografice reale), infrastructură completă de cursă (clădirea boxelor cu 10 garaje individuale, zonă de *Pit Box* cu mecanici animați, tribună cu spectatori, portal de start/sosire cu 5 lumini roșii, turn de control, panouri publicitare, vegetație și tunel iluminat la Monaco) și o grilă completă de **20 de monoposturi / 10 echipe**, care concurează autonom sau sub controlul direct al utilizatorului (`Drive Mode`).
 
-Din punct de vedere tehnic, aplicația urmărește demonstrarea unui pipeline modern de randare în timp real, construit peste arhitectura de laborator SPG [10]: iluminare **Blinn-Phong** [10, 12] cu surse multiple gestionată prin **Forward+ tiled point lighting** (127 de lumini punctiforme în SSBO), **Shadow Mapping** dinamic cu filtrare PCF [10], randare **HDR** cu **Bloom** (ping-pong Gaussian blur) și tone mapping **ACES Filmic** [14], **Screen-Space Reflections (SSR)** pe asfaltul udat de ploaie, **Temporal Anti-Aliasing (TAA)**, raze volumetrice (*light shafts*), *GPU-driven frustum culling* cu compute shader [1] și **instancing indirect** pentru pădurea de pini, respectiv interfață de control în timp real cu **Dear ImGui** [5].
+Din punct de vedere tehnic, aplicația demonstrează un pipeline modern de randare în timp real, construit peste arhitectura de laborator SPG [10]: iluminare **Blinn-Phong** [10, 12] cu surse multiple gestionată prin **Forward+ tiled point lighting** (până la `137` lumini punctiforme în Texture Buffer Objects, `GL_TEXTURE_BUFFER`), **Shadow Mapping** dinamic cu filtrare PCF 3×3 [10], randare **HDR** cu **Bloom** (ping-pong Gaussian blur) și tone mapping **ACES Filmic** [14], **Screen-Space Reflections (SSR)** pe asfaltul umed, **Temporal Anti-Aliasing (TAA)** cu *velocity buffer* per-obiect, raze volumetrice (*light shafts*), *motion blur*, *parallax mapping*, selecție de frustum pe CPU și instanțiere GPU (`glDrawElementsInstanced`) pentru pădurea de pini, **Instant Replay** (buffer circular de `12 s` cu camere TV automate), interfață completă în **Dear ImGui** [5], sinteză audio în timp real prin **miniaudio** [15] și o arhitectură modulară cross-platform (**Windows**, **macOS**, **Linux**) compilată cu **CMake** și verificată prin **CTest**.
+
+![Meniul principal al simulatorului F1 2026](docs/screenshots/menu_principal.png)
 
 ---
 
@@ -34,43 +36,66 @@ Din punct de vedere tehnic, aplicația urmărește demonstrarea unui pipeline mo
 
 ### 3.1. Descrierea scenei și a obiectelor
 
-Scena se desfășoară pe un teren plan extins (`ground.obj`, `[-1000, 1000]`) în jurul unui circuit cu lungimea de **`970.444 m`** și lățimea asfaltului de **`14.0 m`** (`TRACK_HALF = 7.0 m`), definit prin `22` puncte de control în OpenGL (`waypoints_gl` din `models/f1_circuit/scene_coords.json`). Principalele elemente 3D ale scenei sunt:
+Aplicația suportă încărcarea dinamică a trei circuite definite în `tracks/circuits.json` și generate procedural prin `generate_f1_scene.py`, `generate_extra_assets.py`, `generate_circuit.py` și `generate_monaco.py`:
+
+| Circuit | Eveniment | Lungime reală | Tururi (Full) | Elemente specifice |
+|---|---|---|---|---|
+| **Autodromo Nazionale Monza** | `ITALIAN GRAND PRIX` | `5.793 km` | `53` | Șicanele Rettifilo, Roggia și Ascari, Lesmo 1 & 2, Curva Alboreto, pădure de pini instanțiată, panouri 150/100/50 m |
+| **Silverstone Circuit** | `BRITISH GRAND PRIX` | `5.891 km` | `52` | Maggotts–Becketts–Chapel, Hangar Straight (zonă DRS dedicată), Copse, Stowe |
+| **Circuit de Monaco** | `MONACO GRAND PRIX` | `3.337 km` | `78` | Traseu stradal cu elevație, zonă de port (`riviera`), clădiri urbane, palmieri și **tunel iluminat** (`tunnel_lights`) |
+
+Principalele elemente 3D ale scenei (pentru lățimea asfaltului `14.0 m`, `trackHalfWidth = 7.0 m`) sunt:
 
 1. **Pista, vibratoarele și barierele (`track.obj`, `curbs.obj`, `barriers.obj`)**:
-   - Pista (`484` vertecși, `484` fețe) include atât traseul principal închis, cât și platoul asfaltat al liniei boxelor (`X ∈ [-61, 61]`, `Z ∈ [47, 59.5]`).
-   - Vibratoarele (`curbs.obj`, `1.5 m` lățime) mărginesc interiorul și exteriorul pistei, fiind întrerupte curat pe porțiunea de intrare/ieșire spre linia boxelor.
-   - Barierele din beton (`barriers.obj`, înălțime `1.4 m`, situate la `10.0 m` de axul pistei) încadrează întregul circuit, lăsând o deschidere controlată în dreptul boxelor și închizând platoul la capete (`X = ±60.5`).
-2. **Arcul de start/finish (`start_bridge.obj`)**:
-   - Situat la `X = 0`, traversează atât pista principală, cât și linia boxelor (`Z ∈ [26.8, 59.2]`), cu semafoare suspendate la `Y = 8.35 m` și doi stâlpi de susținere amplasați strict în afara asfaltului.
-3. **Tribuna și spectatorii (`grandstand.obj`, `crowd.obj`)**:
-   - Tribuna principală (`X ∈ [-80, 80]`, `Z ∈ [7.5, 25.5]`, `6` trepte cu înălțimi între `0.9 m` și `5.4 m`) este amplasată paralel cu linia dreaptă de start/sosire.
-   - Mulțimea (`crowd.obj`, `72.664` vertecși, `108.996` triunghiuri) este formată din spectatori low/mid-poly articulați (picioare în postură așezată sau în picioare, trunchi conic cu umeri, brațe în repaus sau ridicate în urale, gât, cap și șapcă), aliniați ordonat pe câte două rânduri pe fiecare treaptă, cu culoare de acces libere la fiecare `25 m` și orientați spre pistă. Textura atlas `crowd.png` (`512x512`) oferă 8 variante cromatice de echipamente ale echipelor.
-4. **Clădirea boxelor, zona Pit Box și mecanicii (`pit_building.obj`, `pit_box.obj`, `pit_mechanic.obj`, `containers.obj`)**:
-   - Clădirea boxelor (`X ∈ [-73, 73]`, `Z ∈ [59, 77]`) dispune de 10 garaje frontale și este dublată în spate de containere de transport și anexe tehnice (`containers.obj`).
-   - În fața garajelor centrale (`center = (18.0, 0.0, 53.5)`) se află zona de **Pit Box** (`pit_box.obj`, `488` vertecși): marcaje pe asfalt (chenar roșu/galben, linie de ghidare, chevroane, 4 ținte pentru roți), o consolă suspendată cu semafor LED dinamic și două borne luminoase.
-   - Cei **4 mecanici low-poly** (`pit_mechanic.obj`, `72` vertecși per mecanic, echipați cu cască, combinezon și pistol pneumatic de roți) așteaptă la marginea boxei și se animă spre cele 4 roți în timpul opririi.
+   - Pista include traseul principal închis (reconstruit prin spline Catmull-Rom din perechi longitudine/latitudine) și platoul asfaltat al liniei boxelor (`X ∈ [-61, 61]`).
+   - Vibratoarele (`1.5 m` lățime) mărginesc interiorul și exteriorul virajelor, fiind întrerupte pe porțiunea de intrare/ieșire spre linia boxelor.
+   - Barierele de protecție încadrează întregul circuit, lăsând deschidere controlată în dreptul boxelor și generând cutii `Aabb` pentru detecția coliziunilor.
+2. **Arcul de start/finish și semaforul (`start_bridge.obj`)**:
+   - Traversează pista principală la `X = 0` (`Z ∈ [26.8, 59.2]`), cu stâlpii de susținere separați geometric în afara asfaltului și semafor de start cu 5 lumini roșii pentru procedura de *Lights Out*.
+3. **Tribuna și spectatorii (`grandstand.obj`, `crowd.obj`, `cornerCrowds`)**:
+   - Tribuna principală cu 6 trepte este amplasată paralel cu linia dreaptă de start/sosire, completată de tribune în viraje.
+   - Mulțimea (`crowd.obj`) este formată din spectatori low/mid-poly articulați, aliniați pe rânduri cu culoare de acces și textura atlas `crowd.png` (`512x512`, 8 variante cromatice de echipamente).
+4. **Clădirea boxelor, cele 10 stații Pit Box și mecanicii (`pit_building.obj`, `pit_box.obj`, `pit_mechanic.obj`, `containers.obj`)**:
+   - Clădirea boxelor dispune de **10 garaje frontale numerotate** (câte unul pentru fiecare echipă din grila F1 2026: Ferrari, McLaren, Red Bull, Mercedes, Aston Martin, Williams, Alpine, Racing Bulls, Haas, Audi), dublate de containere de transport.
+   - Fiecare stație (`pitStations[0..9]`) are marcaje 3D pe asfalt, o consolă suspendată cu semafor LED dinamic (`currentPitSignalColor`) și **4 mecanici animați** (`pit_mechanic.obj`) echipați cu cască, combinezon și pistol pneumatic.
 5. **Panourile publicitare (`billboards.obj`)**:
-   - `45` de panouri publicitare față-verso (`6.840` vertecși) dispuse în exteriorul barierelor și orientate perpendicular spre pistă. Fiecare panou are fundații din beton, doi stâlpi metalici cu contravântuiri spate, ramă metalică și bară superioară cu 3 proiectoare.
-   - Atlasul `billboards.png` (`1024x1024`) afișează 8 branduri reale și instituții: **LIDL**, **UTCN** (*Universitatea Tehnică din Cluj-Napoca*), **PIRELLI**, **BREMBO**, **SHELL**, **RED BULL**, **MONSTER ENERGY** și **MICHELIN**, cu panourile **UTCN** și **LIDL** poziționate vizibil imediat pe linia dreaptă de start/sosire.
+   - Dispunere perimetrală față-verso cu fundații de beton, stâlpi metalici și 3 proiectoare superioare; atlasul `billboards.png` (`1024x1024`) afișează branduri reale și instituții (inclusiv **UTCN**, **LIDL**, **PIRELLI**, **BREMBO**, **SHELL**, **RED BULL**, **MONSTER ENERGY**, **MICHELIN**).
 6. **Turnul de control, stâlpii de nocturnă și vegetația (`tower.obj`, `light_poles.obj`, `trees.obj`, `pine_tree.obj`)**:
-   - Turnul de control (`tower.obj`, înălțime `34 m`) este amplasat în zona interioară a circuitului (`X = 0, Z = -30`).
-   - Cei `6` stâlpi de nocturnă (`light_poles.obj`, înălțime `18.3 m`) susțin reflectoarele principale ale pistei.
-   - Vegetația este formată din copaci/tufișuri perimetrale (`trees.obj`) și `204` pini instanțiați GPU (`pine_tree.obj`, `pine_instances.json`), poziționați strict în afara pistei, tribunei, boxelor și panourilor publicitare.
-7. **Monoposturile F1 și roțile (`car_body.obj`, `car_body_2.obj`, `car_body_3.obj`, `wheel_fl/fr/rl/rr.obj`)**:
-   - Cele 4 monoposturi utilizează modele low/mid-poly detaliate (`600` vertecși, `900` triunghiuri per șasiu) cu aripă față multi-element și *endplates*, nas conic sculptat, podea de carbon cu *bargeboards* și difuzor spate cu 4 strake-uri, *sidepods* cu *undercut*, *cockpit*, cască pilot cu vizieră, sistem **Halo**, *airbox* cu *T-Cam*, *shark fin*, brațe de suspensie, eleron spate cu clapetă DRS și **lumină roșie spate (Rain/ERS light)** cu pulsație stroboscopică.
-   - Cele 3 livery-uri dedicate (`car_body.png`, `car_body_2.png`, `car_body_3.png`, `512x512`) sunt completate de roți separate centrate la origine (`130` vertecși, `192` triunghiuri) cu jantă multi-spiță și inel lateral colorat dinamic în funcție de compoziția pneurilor (**Soft / Medium / Hard / Inter**).
+   - Turnul de control (`34 m` înălțime), `6` stâlpi de nocturnă (`18.3 m` înălțime) cu reflectoare punctiforme, vegetație perimetrală și pini instanțiați (`pine_tree.obj`, `pine_instances.json`).
+7. **Grila completă de 20 de monoposturi F1 2026 și Safety Car (`carBodies`, `carFrontWings`, `carHelmets`, `carDrsFlaps`, `carWheels`, `paceCarAsset`)**:
+   - Fiecare dintre cele 20 de monoposturi are șasiu detaliat, aripă față detașabilă la impact (`carFrontWings`), cască de pilot (`carHelmets`), clapetă DRS animată (`carDrsFlaps`), sistem Halo, difuzor spate, lumină spate pulsatorie (ploaie/ERS) și 4 roți independente (`wheel_fl/fr/rl/rr.obj`) cu inel lateral colorat dinamic în funcție de compoziția pneului (**Soft / Medium / Hard / Inter / Wet**).
+   - În condiții de neutralizare a cursei, pe circuit intră fizic un **Safety Car** (`paceCarAsset`).
+
+![Circuitul Monaco — Tunelul iluminat cu reflexii SSR pe asfalt](docs/screenshots/monaco_zi.png)
 
 ### 3.2. Funcționalități
 
-- **Patru moduri de cameră**:
-  - *Free Cam*: navigare liberă `WASD` + orientare din mouse, cu coliziune AABB față de obstacole și limitele scenei (`SCENE_MIN`, `SCENE_MAX`).
-  - *Chase Camera* (`V`): urmărire lină (*exponential smoothing*) în spatele monopostului focalizat (`focusedCar`).
-  - *Drive Mode* (`C`): preluarea controlului manual al monopostului focalizat (`WASD` accelerație/frână/marșarier/direcție, `Shift` frână de mână/derapaj, suspensie cu *roll* și *pitch*, coliziuni elastice cu barierele și celelalte monoposturi).
-  - *Presentation Tour* (`P`): tur orbital automat în jurul circuitului la înălțime variabilă.
-- **Adversari AI competitivi**: mașinile autonome rulează la ~88–94% din viteza maximă a jucătorului pe liniile drepte, anticipează virajele printr-un *lookahead* multi-punct pe spline, beneficiază de aspirație (*slipstream*) și execută depășiri pe culoare libere sau manevre defensive inclusiv față de jucător.
-- **Sistem interactiv de Pit Stop**: oprirea la viteză mică în Pit Box (sau activarea prin `E` / `G` / buton ImGui) declanșează secvența de `2.8 s` cu ridicare pe cricuri, animație a celor 4 mecanici, schimbarea vizuală a pneurilor și un boost temporar de viteză și accelerație timp de `25 s`.
-- **Ciclu zi–noapte și efecte atmosferice**: timp al cerului ajustabil (`skyTime` continuu sau 4 preseturi prin `T`), nori procedurali, stele și lună în `skybox.frag`, ploaie cu vânt (`2000` picături), particule de stropi și spray de la roțile din spate (`MAX_RAIN_PARTICLES = 1200`), umezire progresivă a asfaltului (`trackWetness`), ceață exponențială la pătrat și lumina roșie spate pulsatorie pe ploaie/în boxe.
-- **Moduri de randare și post-procesare configurabile live**: Solid / Wireframe / Point, Flat / Smooth shading, activare/dezactivare lumini (lună/soare, 6 reflectoare, 120 lumini de pistă, far spot), SSR, TAA, Motion Blur, Light Shafts, Bloom, Parallax Mapping și ajustare *Exposure*.
+- **Meniu complet de cursă și calificări**:
+  - Selecție circuit (**Monza**, **Silverstone**, **Monaco**), selecție pilot din grila F1 2026 (`20` piloți / `10` echipe), distanță de cursă (`5`, `10`, `20` tururi sau distanță completă), compoziție de start, cameră inițială, cutie de viteze (`Automatic` / `Manual`), ambreiaj la start (`Auto` / `Manual Left Ctrl`), asistență Pit Stop (`Assisted` / `Manual`), realism avarii (`None` / `Low` / `Medium` / `Ultra-Realistic`), limite de pistă (`Off` / `Softened 3x` / `Ultra-Realistic`) și vreme (`Dry Clear` / `Dynamic Weather`).
+  - **3 formate de grilă**: *Basic Grid Order (P1–P20)*, *One-Shot Qualifying* (1 tur lansat pe pistă liberă cu ceilalți 19 piloți randați ca *ghost cars* translucide fără coliziune) și *Knockout Qualifying (Q1 / Q2 / Q3)* (3 etape eliminatorii a câte 1 tur lansat, ca în Formula 1).
+  - **Car Setup / Garage**: reglaj aripă față/spate (`1–50`), distribuție frână (`50–66%`), presiune pneuri față/spate, rigiditate suspensie, blocaj diferențial (`50–100%`) și 3 preseturi (`Balanced`, `MonzaLowDrag`, `HighDownforce`), cu estimare live a vitezei maxime.
+- **Patru moduri de cameră + navigare liberă**:
+  - *Free Cam*: deplasare `WASD` + mouse cu coliziune AABB față de obstacole.
+  - *Chase Camera*, *Cockpit Camera* (vedere din cască cu Halo și oglindire laterală pe `←`/`→`), *T-Cam* (ciclare prin `V`) și *Presentation Tour* (`P`, tur orbital automat).
+- **Fizică avansată în `Drive Mode` (`C`, la `120 Hz`)**:
+  - **Powertrain în 8 trepte** (`3800–12200 RPM`), masă variabilă cu combustibilul (`798 kg` uscat + până la `110 kg` combustibil), **DRS** (`Q`) cu deschidere animată a eleronului și reducere cu `20%` a rezistenței aerodinamice, **ERS** (`Left Alt` boost `+6.5 m/s²`, regenerare la frânare).
+  - **Model termic și uzură pneuri**: temperaturi separate de suprafață și miez (`surfaceTemp`, `coreTemp`), *graining*, *blistering*, murdărire (*dirt*) la ieșirea în decor, uzură și pană (`carcassDamage`).
+  - **Avarii la coliziuni**: impactul frontal poate rupe aripa față (necesitând `+4 s` suplimentare la Pit Stop), avariile de podea reduc forța de apăsare și cresc rezistența la înaintare, iar loviturile la roți pot provoca pană.
+  - **Asisturi de pilotaj**: `ABS`, `Traction Control` (`Off` / `Medium` / `Full`) și `Dynamic Racing Line` colorată dinamic în funcție de viteză și aderență (verde = accelerație, galben = ridicare picior, roșu = frânare).
+- **Inteligență Artificială și Strategie de Cursă**:
+  - Adversarii AI folosesc *lookahead* multi-punct pe spline, *slipstream*, depășiri pe culoare libere, manevre defensive, erori ocazionale pe ud/uzură și strategie activă de boxe (*undercut*, *overcut*, tranziție la *Inter*/*Wet* în funcție de prognoza meteo).
+- **Sistem interactiv de Pit Stop & Sugestii de Strategie**:
+  - Oprirea în garajul propriu (sau `E`/`G` în Free Practice) declanșează ridicarea pe cricuri, animația celor 4 mecanici, eventuale reparații de aripă față și schimbul de pneuri. Echipa trimite carduri interactive de strategie (`Accept [Y]` / `Refuse [6]`) când detectează ferestre de *undercut*, ploaie sau avarii.
+- **Race Control complet (`VSC`, `Safety Car`, `Red Flag`, `Blue Flags`, Penalizări)**:
+  - Incidentele persistente declanșează steag galben pe sector, **Virtual Safety Car** (referință `24 m/s`), **Safety Car** fizic pe pistă sau **Steag Roșu** (suspendare și restart de pe grilă cu 5 lumini). Steagurile albastre avertizează piloții întârziați la `80 m`. Depășirea sub steag galben, viteza peste `80 km/h` pe Pit Lane (`M` limitator), *Jump Start*, intrarea pe boxe închise sau 3 depășiri ale limitelor pistei adaugă `+5 s` penalizare.
+- **Weather Director & Ciclu Zi–Noapte**:
+  - Vreme dinamică (`Clear`, `Drizzle`, `Heavy`, `Drying`) cu prognoză pe următoarele 3 minute (6 ferestre a câte 30 s), ploaie cu vânt (`2000` picături), spray de la roți, umezire/uscare progresivă a asfaltului și 4 momente ale zilei prin `T`.
+- **Audio 3D (`miniaudio`) & Team Radio**:
+  - Sinteză în timp real pentru motor, patinaj/derapaj, ploaie, pistol pneumatic, tonuri de start și tonuri radio, plus mesaje **Team Radio** (istoric 8 transmisii, raport rapid pe `I`, voce opțională prin `espeak-ng` / `spd-say`).
+- **Instant Replay (`F4`, `Replay.hpp` / `Replay.cpp`)**:
+  - Buffer circular de `12 s` (`361` eșantioane la `1/30 s`), camere TV automate pe marginea pistei (inclusiv în tunelul din Monaco delimitat prin `tv_tunnel`), redare `1x`/`0.5x`, pauză (`Space`), căutare `±2 s` (`←`/`→`) sau din slider și restaurare integrală a sesiunii la ieșire (`Esc`/`F4`).
+
+![Startul cursei pe grilă — 5 lumini roșii și bară RPM optimă](docs/screenshots/grand_prix_grid.png)
 
 ---
 
@@ -81,198 +106,209 @@ Scena se desfășoară pe un teren plan extins (`ground.obj`, `[-1000, 1000]`) �
 #### 4.1.1. Soluții posibile
 
 1. **Randare HDR cu Bloom și Tone Mapping**:
-   - *Alternativa A (LDR standard)*: randare directă în framebuffer-ul implicit (`GL_RGBA8`) cu tăiere (*clamp*) a valorilor peste `1.0`. Simplu, dar farurile, semnalizările LED ale boxelor și lumina de ploaie își pierd intensitatea și nu pot genera halou realist.
-   - *Alternativa B (HDR cu Single-Pass Bloom sau Downsample Mip Chain)*: randare în țintă `GL_RGBA16F` cu două atașamente (`MRT`: culoare + prag de luminozitate), urmată fie de filtrare multi-nivel pe piramidă de mipmap-uri, fie de filtru Gaussian separabil (ping-pong) și tone mapping ACES Filmic [14].
+   - *Alternativa A (LDR standard)*: randare directă în framebuffer-ul implicit (`GL_RGBA8`) cu tăiere (*clamp*) a valorilor peste `1.0`; sursele luminoase puternice (semafoare, stopuri ERS, faruri) își pierd dinamica.
+   - *Alternativa B (HDR + MRT + Blur Gaussian + ACES Filmic)*: randare în `GL_RGBA16F` cu separarea pragului de luminozitate (`MRT`), blur separabil ping-pong și compunere cu curbă ACES Filmic [14].
 2. **Shadow Mapping dinamic**:
-   - *Alternativa A (Umbre statice / Lightmaps precalculat)*: cost redus la rulare, dar incompatibil cu monoposturile aflate în mișcare continuă și cu schimbarea unghiului luminii în ciclul zi-noapte.
-   - *Alternativa B (Shadow Mapping dinamic cu hartă de adâncime și filtrare PCF [10] sau Cascaded Shadow Maps)*: o hartă ortografică de adâncime (`2048x2048`) actualizată la fiecare cadru cu `glCullFace(GL_FRONT)` și filtrare PCF 3×3 oferă umbre dinamice pentru toate obiectele și mașinile la un cost controlat.
+   - *Alternativa A (Umbre statice)*: incompatibilă cu cele 20 de monoposturi în mișcare și cu ciclul zi–noapte.
+   - *Alternativa B (Shadow Mapping dinamic `2048×2048` cu PCF 3×3)*: oferă umbre dinamice pentru toate elementele scenei cu cost controlat pe GPU.
 3. **Optimizarea geometriei repetitive (vegetație și spectatori)**:
-   - *Alternativa A (Apeluri individuale `Draw()` per obiect)*: ~204 draw calls pentru pini și mii pentru spectatori, generând bottleneck sever pe CPU/driver OpenGL.
-   - *Alternativa B (Batching static într-un singur mesh vs. GPU Instancing + Compute Culling)*: combinarea geometriei într-un singur `.obj` cu atlas UV elimină draw call-urile multiple pentru obiecte cu animație comună (`crowd.obj`), în timp ce pentru instanțe identice dispersate pe un perimetru larg (`pine_tree.obj`), `glDrawElementsInstancedIndirect` combinat cu *frustum culling* în compute shader (`cull.comp`) [1] reduce atât draw call-urile, cât și numărul de triunghiuri trimise spre rasterizare.
-4. **Detecția coliziunilor**:
-   - *Alternativa A (Coliziune exactă triunghi-cu-triunghi)*: precizie maximă, dar cost computațional prohibitiv pentru 484+ segmente de barieră și zeci de panouri la `120 Hz`.
-   - *Alternativa B (Bounding boxes AABB + sfere de coliziune multiple pe axa mașinii)*: aproximarea șasiului prin 3 cercuri/sfere (`offset ∈ {-1.3, 0.0, 1.3}`) testate împotriva cutiilor AABB ale barierelor/obstacolelor și împotriva celorlalte mașini asigură rezolvare rapidă și alunecare lină (*wall sliding*) cu restituție.
-5. **Inteligența artificială a monoposturilor**:
-   - *Alternativa A (Viteză constantă pe spline)*: simplu, dar nerealist (mașinile nu frânează în acele de păr și nu interacționează între ele sau cu jucătorul).
-   - *Alternativa B (Lookahead cinematic pe curbură + automat de stare pentru depășire/apărare + slipstream)*: eșantionarea curburii în mai multe puncte înaintea mașinii și calculul benzilor libere permite un ritm competitiv, dueluri roată-la-roată și reacție naturală față de mașina manuală a jucătorului.
-6. **Sistemul de Pit Stop**:
-   - *Alternativa A (Reset instantaneu al pneurilor printr-o tastă)*: lipsit de imersiune vizuală și fără integrare în spațiul 3D al circuitului.
-   - *Alternativa B (Zonă dedicată pe platoul boxelor cu mașină de stare temporizată și mecanică animată)*: integrare fizică (deschiderea barierei, marcaje 3D, semafor LED) și temporizare realistă cu schimb vizual de pneuri.
-7. **Pipeline-ul de generare a modelelor 3D**:
-   - *Alternativa A (Import brut de modele externe multi-material cu texturi arbitrare)*: risc de erori de încărcare, căi absolute în `.mtl`, texturi NPOT sau formate sRGB aplicate greșit pe hărți de reflexie.
-   - *Alternativa B (Generare/conversie standardizată prin scripturi Python/Blender [8, 9])*: garantează 1 material per `.obj`, căi relative curate în `.mtl`, dimensiuni putere a lui 2 pentru `.png` și separare explicită sRGB vs. liniar în `Model3D`.
+   - *Alternativa A (Apeluri individuale `Draw()` per obiect)*: generează un număr foarte mare de *draw calls* și bottleneck pe driver.
+   - *Alternativa B (Mesh unificat cu Atlas UV pentru spectatori + GPU Instancing cu selecție de frustum pentru pini)*: combinarea spectatorilor în `crowd.obj` și desenarea pinilor cu `glDrawElementsInstanced` menține numărul de apeluri de randare minim.
+4. **Detecția coliziunilor și limitele pistei**:
+   - *Alternativa A (Coliziune exactă triunghi-cu-triunghi)*: cost prohibitiv pentru 20 de monoposturi la `120 Hz`.
+   - *Alternativa B (Cutii AABB + puncte de eșantionare pe axa mașinii + distanță laterală față de spline)*: permite rezolvarea rapidă a coliziunilor cu barierele, detecția contactului fiecărei roți cu asfaltul/vibratorul/decorul (`sampleTireContacts`) și evaluarea precisă a depășirii limitelor pistei.
+5. **Simularea dinamicii vehiculului și a pneurilor**:
+   - *Alternativa A (Viteză scalară simplă fără trepte sau temperaturi)*: comportament arcade lipsit de strategie.
+   - *Alternativa B (Model powertrain în 8 trepte + masă variabilă + model termic/uzură per roată)*: permite gestionarea realistă a lansării de pe grilă, patinajului, temperaturii pneurilor și ferestrelor de Pit Stop.
+6. **Arhitectura codului și distribuția multi-platformă**:
+   - *Alternativa A (Fișier monolitic + Makefile local Linux)*: dificil de întreținut, testat unitar și portat pe Windows/macOS.
+   - *Alternativa B (Modularizare pe domenii + CMake + CTest)*: separă clar fizica, randarea, cursa, audio, UI și controlul cursei, permițând compilarea nativă pe Windows, macOS și Linux și rularea testelor automate fără fereastră grafică.
 
 #### 4.1.2. Motivarea abordării alese
 
-1. **HDR + Ping-Pong Gaussian Blur + ACES Filmic**: S-a ales randarea în `GL_RGBA16F` cu două atașamente (`fColor` și `fBrightColor` cu prag `smoothstep(0.8, 1.6, brightness)` în `shaders/scene.frag`), urmată de 2 iterații de blur separabil orizontal/vertical (`shaders/blur.frag`) și compunere finală cu tone mapping **ACES Filmic** și corecție gamma `1/2.2` (`shaders/postprocess.frag`) [14]. Astfel, sursele emisive puternice (stopul de ploaie `6.2 * strobe`, LED-urile boxelor, discul lunii/soarelui) produc un efect de *Bloom* curat, fără a satura detaliile întunecate ale scenei nocturne.
-2. **Shadow Mapping dinamic 2048×2048 cu PCF 3×3**: În `initShadowResources()` și `renderShadowPass()`, harta de adâncime `GL_DEPTH_COMPONENT24` este proiectată ortografic pe volumul circuitului (`[-230, 240] × [0, 40] × [-150, 90]`). Folosirea `glCullFace(GL_FRONT)` și `glPolygonOffset(2.0f, 4.0f)` pentru obiectele solide (și dezactivarea culling-ului pentru obiectele subțiri: `billboards`, `trees`, `crowd`) elimină fenomenul de *shadow acne*, iar eșantionarea PCF 3×3 din `shadowFactor()` netezește marginile umbrelor.
-3. **GPU Instancing + Compute Frustum Culling pentru pini și Mesh unificat cu Atlas UV pentru Crowd**: Pentru cele `204` instanțe ale modelului `pine_tree.obj`, compute shader-ul `shaders/cull.comp` testează sferele limită împotriva celor 6 plane ale frustumului (metoda Gribb–Hartmann [13]) și populează atomic buffer-ul `pineVisibleVBO` și argumentele `DrawArgs`, desenând toate instanțele vizibile într-un singur `glDrawElementsInstancedIndirect`. Pentru spectatorii din `crowd.obj`, s-a optat pentru un mesh unificat mapat pe un atlas `512x512` (8 echipamente distincte) cu animație colectivă de entuziasm în `renderScene()`, menținând un singur draw call și o amprentă optimă în VRAM/RAM.
-4. **Coliziuni AABB segmentate + separarea stâlpilor arcului de start**: Inițial, arcul de start (`start_bridge`) avea o singură cutie AABB care acoperea și spațiul liber de deasupra asfaltului, blocând trecerea în `Drive Mode` (deoarece `resolveStaticCollisions` testa doar în planul `XZ`). Soluția aleasă a separat `start_bridge` în grinda superioară (`Y ∈ [8.0, 10.0]`) și `start_bridge_pillars` (`Z ∈ [26.8, 28.2]` și `[57.8, 59.2]`), iar `resolveStaticCollisions()` ignoră cutiile cu `box.min.y > 1.8f`, păstrând coliziunea 3D pentru `cameraBlocked()` și lăsând întreaga lățime a pistei complet liberă. Mașinile folosesc 3 puncte de eșantionare (`offset ∈ {-1.3, 0.0, 1.3}`) pentru rezolvare precisă a coliziunilor cu barierele și între ele.
-5. **AI competitiv cu Lookahead cinematic, Slipstream și Depășiri**: Vitezele de bază din `CAR_SETUPS` (`48.2–51.8 m/s`, ~88–94% din `DRIVE_MAX_SPEED = 55.0 m/s`) și slider-ul `aiPace` (`0.75x–1.30x`) sunt modulate de curbura eșantionată la 5 distanțe (`0, 8, 16, 26, 38 m`) prin formula cinematică $v_{\text{permis}} = \sqrt{v_{\text{viraj}}^2 + 2 \cdot a_{\text{frânare}} \cdot d}$. Când un AI urmărește o mașină la `2.2–34.0 m`, primește un boost de *slipstream* de până la `+5.2 m/s`; dacă un culoar lateral (`±3.3 m`) este liber, schimbă trasa rapid fără a frâna inutil și respectă spațiul lateral (`2.45 m`) în duelurile roată-la-roată cu jucătorul.
-6. **Sistemul de Pit Stop în platoul boxelor**: Bariera exterioară a fost deschisă în zona `X ∈ [-58, 58]` cu asfalt dedicat (`Z ∈ [47, 59.5]`). Oprirea în Pit Box (`X ∈ [10.5, 25.5], Z ∈ [50.0, 57.0]`) la viteză `< 7.5 m/s` (sau prin `E`/`G`) activează `updateCarPitStop()` pe durata `2.8 s`: mașina este ridicată pe cricuri (`+8.5 cm`), cei 4 mecanici avansează din așteptare spre roți cu vibrație de pistol pneumatic (`computePitMechanicTransforms()`), la `62%` se schimbă compoziția pneurilor (`TIRE_COMPOUNDS`) cu recolorarea inelului lateral al roților prin `accentMix < 0` în `scene.frag`, iar la final se aplică un boost temporar (`+10%..+20%` timp de `25 s`).
-7. **Standardizarea asset-urilor și separarea sRGB / Liniar**: Scripturile `generate_f1_scene.py` și `generate_extra_assets.py` (compatibile atât cu Blender `bpy` [8], cât și standalone Python + Pillow) generează geometrie curată, un singur material per `.obj` și texturi `.png` putere a lui 2. În `Model3D::ReadTextureFromFile()`, texturile `diffuse`/`ambient` sunt încărcate ca `GL_SRGB8_ALPHA8`, iar hărțile `specular`/`roughness`/`normal`/`ao` ca `GL_RGBA8` liniar (diferențiate și în cache-ul `loadedTextures`), prevenind dubla conversie gamma a reflexiilor specular.
+1. **HDR + Ping-Pong Gaussian Blur + ACES Filmic**: În `Rendering.cpp`, scena este randată în `hdrFBO` (`GL_RGBA16F`) cu atașamente multiple (`hdrColorTex`, `hdrBrightTex`, `hdrVelocityTex`), urmată de 2 iterații de blur separabil (`shaders/blur.frag`) și tone mapping **ACES Filmic** (`shaders/postprocess.frag`) [14]. Astfel, sursele emisive (semaforul de start, stopul spate `6.2 * strobe`, LED-urile boxelor) produc un halou curat fără a satura detaliile nocturne.
+2. **Shadow Mapping `2048×2048` cu PCF 3×3**: În `initShadowResources()` și `renderShadowPass()`, harta de adâncime `GL_DEPTH_COMPONENT24` este proiectată ortografic pe volumul scenei. Folosirea `glCullFace(GL_FRONT)` și `glPolygonOffset(2.0f, 4.0f)` pentru obiectele solide (și dezactivarea culling-ului pentru elementele subțiri precum `billboards`, `trees`, `crowd`) elimină *shadow acne*, iar eșantionarea PCF 3×3 netezește marginile umbrelor.
+3. **Instanțiere GPU pentru pini și Atlas UV pentru spectatori**: Pinii din `pine_instances.json` sunt filtrați după frustum și desenați printr-un singur apel `glDrawElementsInstanced` din `Mesh.cpp`, în timp ce spectatorii din `crowd.obj` folosesc un mesh unificat cu atlas `512x512` (8 echipamente) și animație colectivă în `Rendering.cpp`.
+4. **Coliziuni AABB segmentate și puncte multiple pe șasiu**: În `CarPhysics.cpp`, `resolveStaticCollisions()` testează 3 puncte de eșantionare pe axa longitudinală a monopostului împotriva cutiilor `Aabb` ale barierelor și ignoră cutiile suspendate (`box.min.y > 1.8f`, precum grinda superioară a portalului de start), păstrând pista liberă și permițând *wall sliding* realist. Impacturile cu viteză mare declanșează sistemul de avarii (`frontWing`, podea, pană la roată).
+5. **Powertrain în 8 trepte, model termic al pneurilor și fizică la `120 Hz`**: Simularea rulează cu pas fix `FIXED_DT = 1/120 s` și interpolare a stării (`CarSnapshot` -> `interpolateCarRenderState`) pentru randare fluidă. Cutia în 8 trepte (`GEAR_REDLINE_SPEED`) și masa dinamică (`798 kg` + combustibil) modelează accelerația și patinajul, în timp ce `updateTires()` calculează temperatura suprafeței/miezului, uzura și pierderea de aderență pe ud sau la supraîncălzire.
+6. **Modularizare + CMake + CTest**: Codul a fost împărțit în 19 module `.cpp`/`.hpp` legate în biblioteca statică `game_core` din `CMakeLists.txt`. Aceasta permite testarea automată a fizicii, a regulilor de cursă, a strategiei AI și a sesiunilor complete pe toate cele 3 circuite prin cele 9 suite **CTest**.
+
+![Cursa pe linia dreaptă la Monza — Live Timing Leaderboard și Telemetrie](docs/screenshots/cursa_monza_straight.png)
 
 ---
 
 ### 4.2. Modelul grafic
 
-Pipeline-ul complet de randare executat în `renderScene(float dt)` respectă următoarea succesiune de pași:
+Pipeline-ul complet de randare executat în `renderScene()` (`Rendering.cpp`) respectă următoarea succesiune de pași:
 
 1. **Pregătirea proiecției (TAA Jitter & Cer)**:
    - Dacă `taaEnabled` este activ, matricea `projection` primește un decalaj sub-pixel din secvența Halton în 8 pași.
-   - `updateSky(dt)` actualizează direcția soarelui/lunii și `dayFactor`; `updateLightSpaceMatrix()` recalculează proiecția ortografică a umbrei.
+   - `updateSky()` actualizează direcția soarelui/lunii și `dayFactor`; `updateLightSpaceMatrix()` recalculează proiecția ortografică a umbrei.
 2. **Pasul de adâncime — Shadow Pass (`renderShadowPass()`)**:
-   - Se leagă `shadowFBO` (`2048×2048`), se folosesc shaderele `shaders/depth.vert` + `shaders/depth.frag`, și se randează întreaga scenă (elemente statice, containere, turn, `pit_box`, cei 4 mecanici, pinii instanțiați cu `pineAllInstanceVBO` și monoposturile) cu `glCullFace(GL_FRONT)` pentru prevenirea *shadow acne*, respectiv fără culling pentru `billboards`, `trees` și `crowd`.
-3. **GPU Frustum Culling & Forward+ Light Clustering**:
-   - `cullPines(cullVP)` rulează compute shader-ul `shaders/cull.comp` și scrie instanțele vizibile în `pineVisibleVBO` + `pineDrawArgs`.
-   - `updateLighting()` populează SSBO-urile (`binding = 4..7`) pentru o grilă de `16 × 10` tile-uri pe ecran (maxim `32` lumini/tile) cu cele `6` reflectoare, `120` lumini de pistă și `1` beacon luminos al Pit Box-ului.
+   - Se leagă `shadowFBO` (`2048×2048`), se folosesc shaderele `shaders/depth.vert` + `shaders/depth.frag`, și se randează geometria statică, elementele specifice circuitului, stațiile de boxe, mecanicii, pinii instanțiați, Safety Car-ul și cele 20 de monoposturi (cu aripile față, căștile și clapetele DRS).
+3. **Forward+ Light Clustering & Selecție Instanțe**:
+   - `updateLighting()` populează 4 **Texture Buffer Objects** (`GL_TEXTURE_BUFFER` pe unitățile `9..12`, formate `GL_RGBA32F` / `GL_R32I`) pentru o grilă de `16 × 10` tile-uri pe ecran (maxim `32` lumini/tile) cu până la `137` surse (`6` reflectoare de nocturnă, `120` lumini de pistă, `10` semafoare Pit Box și `1` beacon de start).
+   - Pinii vizibili în frustum sunt selectați pe CPU (`cullPines()`, extragere plane Gribb–Hartmann) și încărcați în `pineVisibleVBO` pentru randare cu `glDrawElementsInstanced`.
 4. **Pasul principal de geometrie în HDR (`hdrFBO`)**:
-   - Se randează toate obiectele folosind `shaders/scene.vert` și `shaders/scene.frag` în două ținte `GL_RGBA16F` (`hdrColorTex` și `hdrBrightTex`) cu `hdrDepthTex` (`GL_DEPTH_COMPONENT24`).
-   - **Transformări spațiale**: Fiecare obiect aplică transformarea $M_{\text{clip}} = P \cdot V \cdot M$, cu $N = (\text{mat3})(M^{-1})^T$ (`normalMatrix`). Pentru roțile monoposturilor (`updateCarTransforms()`), fiecare roată centrată la origine suferă transformarea compusă:
+   - Se randează toate obiectele folosind `shaders/scene.vert` și `shaders/scene.frag` în țintele `hdrColorTex` (`GL_RGBA16F`), `hdrBrightTex` (`GL_RGBA16F`) și `hdrVelocityTex` (`GL_RG16F`) cu `hdrDepthTex` (`GL_DEPTH_COMPONENT24`).
+   - **Transformări spațiale**: Fiecare obiect aplică $M_{\text{clip}} = P \cdot V \cdot M$, cu $N = (\text{mat3})(M^{-1})^T$. Pentru roțile monoposturilor (`updateCarTransforms()`), fiecare roată centrată la origine suferă transformarea compusă:
      $$M_{\text{roată}} = M_{\text{car}} \cdot S_{\text{scale}} \cdot T(\text{wheelCenter}_i) \cdot R_y(\text{steerAngle}) \cdot R_{\text{axle}}(\text{wheelSpin})$$
-     unde bracajul $R_y$ se aplică doar roților față (`i < 2`), asigurând pivotarea exactă în jurul centrului roții ($T \cdot R \cdot T^{-1}$ față de poziția de montaj).
-   - **Iluminare Blinn-Phong cu surse multiple**: `scene.frag` combină componenta ambientală, lumina direcțională globală (lună/soare, umbrită prin PCF 3×3), până la `32` lumini locale punctiforme din tile-ul curent (`1 / (1 + 0.02d + 0.0016d²)`) și lumina spot a monopostului focalizat (`spotInnerCos = cos(16°)`, `spotOuterCos = cos(28°)`), plus contribuția emisivă HDR pentru stopul spate al mașinilor și semaforul Pit Box (`emissiveColor`). Pentru suprafețele `track`, `curbs`, `barriers` și `pit_building` se aplică opțional *single-step parallax mapping* pe baza hărții speculare.
-   - **Skybox și Efecte atmosferice**: `renderSkybox()` desenează cubul cerului procedural (`shaders/skybox.frag`). Dacă ploaia este activă, `updateRain()` actualizează cele `2000` de segmente (`GL_LINES`) influențate de vânt sinusoidal, iar `updateRainParticles()` generează stropi pe asfalt și spray în spatele roților (`GL_POINTS`), crescând progresiv `trackWetness`. Ceața este calculată exponențial la pătrat în `scene.frag`: $f = 1 - e^{-(\rho \cdot d)^2}$.
-   - **Cele 4 moduri de vizualizare**: `Solid` (`GL_FILL`, tasta `1`), `Wireframe` (`GL_LINE`, tasta `2`), `Point` (`GL_POINT` cu `glPointSize(3.0f)`, tasta `3`) și comutatorul `Flat / Smooth shading` (`4`, care în `scene.frag` calculează normala feței prin `cross(dFdx(fPosition), dFdy(fPosition))`).
+     unde bracajul $R_y$ se aplică roților față (`i < 2`).
+   - **Iluminare Blinn-Phong cu surse multiple**: `scene.frag` combină componenta ambientală, lumina direcțională globală (umbră PCF 3×3), până la `32` lumini punctiforme din tile-ul curent, farul spot al mașinii focalizate și contribuția emisivă HDR (`emissiveColor`). Pentru suprafețele `track`, `curbs`, `barriers` și `pit_building` se aplică opțional *parallax mapping*.
+   - **Ghost Cars, Dynamic Racing Line & Efecte atmosferice**: În calificări, adversarii sunt randați cu transparență (`objectAlpha < 1.0`). În `Drive Mode`, `racingLineShader` (`shaders/racing_line.vert/.frag`) desenează trasa optimă colorată dinamic. `renderSkybox()` desenează cerul procedural (`shaders/skybox.frag`), iar ploaia (`RAIN_COUNT = 2000` segmente) și particulele de spray (`particles.vert/.frag`) cresc progresiv `trackWetness`.
+   - **Cele 4 moduri de vizualizare**: `Solid` (`GL_FILL`, tasta `1`), `Wireframe` (`GL_LINE`, tasta `2`), `Point` (`GL_POINT`, tasta `3`) și `Flat / Smooth shading` (`4`, prin `cross(dFdx(fPosition), dFdy(fPosition))`).
 5. **Post-procesare (`postProcess()`)**:
-   - **SSR (`ssr.frag`)**: reflexii *screen-space* pe asfaltul umed folosind adâncimea și aproximația Fresnel, modulate de `trackWetness`.
-   - **TAA (`taa.frag`)**: acumulare temporală cu reproiecție bazată pe *velocity buffer* per-obiect (`hdrVelocityTex`, `GL_RG16F`) cu dilatare 3×3 pe adâncimea cea mai mică (*closest-depth dilation*) și *neighborhood clamping* 3×3.
-   - **Volumetric Light Shafts (`volumetric.frag`)**: raymarching în 12 pași la jumătate de rezoluție (`volWidth × volHeight`) prin harta de umbre.
-   - **Bloom (`blur.frag`)**: 2 iterații de blur Gaussian separabil ping-pong pe `hdrBrightTex`.
-   - **Compunere finală (`postprocess.frag`)**: combină scena, *motion blur* direcțional pe 8 eșantioane din *velocity buffer*-ul per-obiect, *light shafts*, *bloom*, aplică tone mapping **ACES Filmic** și corecție gamma `1/2.2` în framebuffer-ul implicit (`0`).
-6. **Interfața Dear ImGui**: desenată peste imaginea finală cu `GL_FILL`.
+   - **SSR (`shaders/ssr.frag`)**: reflexii *screen-space* pe asfaltul umed, modulate de `trackWetness`.
+   - **TAA (`shaders/taa.frag`)**: acumulare temporală cu reproiecție pe baza `hdrVelocityTex` și *neighborhood clamping* 3×3.
+   - **Volumetric Light Shafts (`shaders/volumetric.frag`)**: raymarching prin harta de umbre la jumătate de rezoluție.
+   - **Bloom (`shaders/blur.frag`)**: 2 iterații de blur Gaussian separabil ping-pong pe `hdrBrightTex`.
+   - **Compunere finală (`shaders/postprocess.frag`)**: combină scena, *motion blur* direcțional pe 8 eșantioane, *light shafts*, *bloom*, tone mapping **ACES Filmic** și corecție gamma `1/2.2`.
+6. **Interfața Dear ImGui**: desenată peste imaginea finală cu `GL_FILL` (meniu start, HUD broadcast, Live Timing, Track Map & telemetrie, Powertrain Dash, Team Radio, panoul `Race Control`).
+
+![Vedere Cockpit pe ploaie la Monaco — Halo, pneuri Inter, reflexii SSR](docs/screenshots/monaco_cockpit_ploaie.png)
+
+![Mod de randare Wireframe (GL_LINE) pe circuitul Monaco](docs/screenshots/wireframe_mode.png)
 
 ---
 
 ### 4.3. Structuri de date
 
-Principalele structuri de date definite în `main.cpp` și `Mesh.hpp` sunt:
+Principalele structuri de date sunt definite în `GameTypes.hpp`, `Mesh.hpp`, `RaceControl.hpp`, `WeatherDirector.hpp` și `TeamRadio.hpp`:
 
 | Structură | Fișier | Câmpuri principale și rol |
 |---|---|---|
-| `gps::Vertex` | `Mesh.hpp` | `Position`, `Normal`, `TexCoords` (`glm::vec3`, `glm::vec3`, `glm::vec2`) — datele per-vertex transmise în `VBO`. |
-| `gps::Texture` | `Mesh.hpp` | `id` (`GLuint`), `type` (`diffuseTexture`, `specularTexture`, `ambientTexture`), `path`. |
-| `gps::Material` | `Mesh.hpp` | `ambient`, `diffuse`, `specular` (`glm::vec3`). |
+| `gps::Vertex` | `Mesh.hpp` | `Position`, `Normal`, `TexCoords` — datele per-vertex transmise în `VBO`. |
+| `gps::Texture` / `gps::Material` | `Mesh.hpp` | `id`, `type`, `path`, respectiv coeficienții `ambient`, `diffuse`, `specular`. |
 | `gps::Buffers` | `Mesh.hpp` | Identificatorii OpenGL `VAO`, `VBO`, `EBO`, `instanceVBO`. |
-| `Aabb` | `main.cpp` | `min`, `max` (`glm::vec3`) — cutii de coliziune încărcate din `scene_coords.json` pentru bariere, panouri, clădiri și stâlpii arcului de start. |
-| `PointLight` | `main.cpp` | `position`, `color` (`glm::vec3`), `radius` (`float`) — utilizată pentru luminile pistei și transmisă în SSBO-urile Forward+. |
-| `SceneCoords` | `main.cpp` | `carStart`, `carForward`, `wheelAxle`, `lightHeads[6]`, `wheelCenters[4]`, `waypoints` — coordonatele geometrice ale scenei din `scene_coords.json`. |
-| `SceneAsset` | `main.cpp` | `name` (`std::string`), `model` (`gps::Model3D`), `transform` (`glm::mat4`). |
-| `TireCompoundInfo` | `main.cpp` | `name`, `color` (`glm::vec3`), `speedMultiplier` (`float`) — cele 4 compoziții de pneuri (`Soft`, `Medium`, `Hard`, `Inter`). |
-| `CarSnapshot` | `main.cpp` | `position`, `yaw`, `roll`, `pitch`, `steerAngle`, `wheelSpin` — stare salvată pentru interpolarea la pas fix (`FIXED_DT = 1/120 s`). |
-| `CarState` | `main.cpp` | `pose`, `renderPose`, `bodyTransform`, `wheelTransforms[4]`, `velocity`, `speed`, `cruiseSpeed`, `distance`, `yaw`, `aiLane`, `overtakeTimer/Lane/Target`, `defendTimer/Cooldown/Lane`, `liveryIndex`, `tireCompound`, `nextTireCompound`, `pitStopActive`, `pitStopTimer`, `tireBoostTimer`, `manual`, `prev`. |
-| `CarSetup` | `main.cpp` | Configurația inițială a fiecărui monopost (`speed`, `laneOffset`, `gridOffset`, `accentColor`, `accentMix`, `liveryIndex`, `tireCompound`). |
-| `RainParticle` | `main.cpp` | `position`, `velocity`, `life`, `maxLife`, `size`, `kind` (`0` = strop pe asfalt, `1` = spray de la roți). |
+| `Aabb` / `PointLight` | `GameTypes.hpp` | Cutii de coliziune pentru bariere/obiecte și lumini punctiforme pentru Forward+. |
+| `SceneCoords` | `GameTypes.hpp` | Coordonatele scenei (`carStart`, `drsDetection/Start/End`, `lightHeads[6]`, `wheelCenters[4]`, `waypoints`). |
+| `TireCompoundInfo` | `GameTypes.hpp` | Cele 5 compoziții (`Soft`, `Medium`, `Hard`, `Inter`, `Wet`), curba de aderență pe ud (`grip[5]`), `serviceDistance` și `TireThermalProfile`. |
+| `TireState` / `TireWork` | `GameTypes.hpp` | Stare per roată (`surfaceTemp`, `coreTemp`, `wear`, `carcassDamage`, `graining`, `blistering`, `dirt`, `contact`). |
+| `GarageSetup` | `GameTypes.hpp` | Setări de garaj (`frontWing`, `rearWing`, `brakeBias`, `frontTyrePsi`, `rearTyrePsi`, `suspensionStiffness`, `differentialLock`). |
+| `CarSnapshot` | `GameTypes.hpp` | Stare salvată pentru interpolarea fizicii la `120 Hz` (`position`, `yaw`, `roll`, `pitch`, `steerAngle`, `wheelSpin`, `drsAngle`, `progress`). |
+| `CarTiming` / `SectorTiming` | `GameTypes.hpp` | Cronometraj pe 3 sectoare, cel mai bun tur, `lapTrace` / `bestTrace` (`1024` pași) pentru *live delta*. |
+| `RaceRules` | `GameTypes.hpp` | Stare DRS (`drsQualified`, `drsAvailable`, `drsActive`), baterie ERS (`battery`), `fuelKg`, treaptă (`gear`), `rpm`, penalizări. |
+| `CarState` | `GameTypes.hpp` | Starea completă a fiecăruia dintre cele 20 de monoposturi (fizică, AI, `tires[4]`, `timing`, `rules`, `pitStop`, `setup`, `damage`). |
+| `RaceControl` | `RaceControl.hpp` | `ControlFlag` (`Green`, `VSC`, `SafetyCar`, `Returning`, `Red`), `vscDelta`, `infringements`, `blue` flags. |
+| `WeatherDirector` | `WeatherDirector.hpp` | Faze meteo (`Clear`, `Drizzle`, `Heavy`, `Drying`), `rain`, `wetness` și metoda `forecast()` (6 ferestre × 30 s). |
+| `TeamRadio` | `TeamRadio.hpp` | Coadă de mesaje cu cooldown per `RadioTopic`, istoric 8 mesaje și proces opțional de sinteză vocală. |
 
 **Buffere OpenGL principale**:
 - `shadowFBO` + `shadowMap` (`GL_DEPTH_COMPONENT24`, `2048×2048`).
 - `hdrFBO` (`hdrColorTex`, `hdrBrightTex` `GL_RGBA16F`, `hdrVelocityTex` `GL_RG16F`, `hdrDepthTex` `GL_DEPTH_COMPONENT24`), `ssrFBO`, `taaFBO[2]`, `volFBO`, `blurFBO[2]`, `quadVAO/quadVBO`.
-- Forward+ SSBOs (`binding = 4..7`): `lightPosSSBO`, `lightColorSSBO`, `tileCountSSBO`, `tileIndexSSBO`.
-- GPU Culling SSBOs (`binding = 0..2` în `cull.comp`): `pineAllInstanceVBO`, `pineVisibleVBO`, `pineDrawArgs` (`GL_DRAW_INDIRECT_BUFFER`).
+- Forward+ Texture Buffer Objects (`GL_TEXTURE_BUFFER`, unitățile `9..12`): `lightPositions`, `lightColors`, `tileCounts`, `tileIndices`.
 - `rainVAO/VBO`, `rainParticleVAO/VBO`, `skyboxVAO/VBO`.
 
 ---
 
-### 4.4. Ierarhia de clase
+### 4.4. Ierarhia de clase și module
 
-Aplicația utilizează o arhitectură modulară orientată pe obiecte în spațiul de nume `gps`, orchestrată de `main.cpp`:
+Aplicația utilizează o arhitectură modulară în C++17, organizată în biblioteca `game_core` (`CMakeLists.txt`), orchestrată de `main.cpp`:
 
 ```text
-main.cpp (Orchestrare scenă, fizică/AI, Pit Stop, Forward+, Shadow & PostFX, ImGui)
- ├── gps::Window       (Window.h / Window.cpp)   — Inițializare GLFW + error callback, context OpenGL 4.3, GLEW
- ├── gps::Camera       (Camera.hpp / Camera.cpp) — Cameră 3D (Free Cam, view matrix lookAt, rotate yaw/pitch, move)
- ├── gps::Shader       (Shader.hpp / Shader.cpp) — Încărcare, compilare și linkare shadere vertex/fragment și compute
- └── gps::Model3D      (Model3D.hpp / Model3D.cpp)
-      ├── tiny_obj_loader                         — Parsare fișiere .obj/.mtl
-      ├── stb_image                               — Încărcare .png (sRGB pt. culoare, liniar GL_RGBA8 pt. specular/etc.)
-      └── gps::Mesh    (Mesh.hpp / Mesh.cpp)      — Gestionare VAO/VBO/EBO/instanceVBO și Draw / DrawInstancedIndirect
+main.cpp (Buclă principală cu pas fix 120 Hz, inițializare, dispatch sesiuni)
+ ├── App.hpp/cpp          — Configurare fereastră, input tastatură/mouse, camere (Free/Chase/Cockpit/T-Cam/Tour)
+ ├── Session.hpp/cpp      — Meniu principal, Calificări (One-Shot & Q1/Q2/Q3), Start cu 5 lumini, clasament final
+ ├── Track.hpp/cpp        — Încărcare circuite din JSON, spline Catmull-Rom, detecție suprafață și zonă DRS
+ ├── CarPhysics.hpp/cpp   — Fizică 120 Hz, powertrain 8 trepte, pneuri/termic, avarii coliziuni, setup garaj
+ ├── Race.hpp/cpp         — AI racecraft (lookahead, slipstream, depășiri), reguli DRS/ERS, timing pe sectoare
+ ├── PitStop.hpp/cpp      — Stații de boxe, animație 4 mecanici, strategie AI (undercut/overcut) & sugestii player
+ ├── RaceControl.hpp/cpp  — Steaguri galbene, VSC, Safety Car fizic, Red Flag, Blue Flags, penalizări +5s
+ ├── Replay.hpp/cpp       — Instant Replay (buffer 12 s, camere TV fixe, tunnel check, slow-motion)
+ ├── WeatherDirector.hpp  — Evoluție dinamică a ploii, umezire/uscare asfalt și prognoză pe 3 minute
+ ├── RaceAudio.hpp/cpp    — Sinteză audio în timp real prin miniaudio (motor, pneuri, ploaie, pistol, start, radio)
+ ├── TeamRadio.hpp/cpp    — Sistem de transmisii radio cu priorități, istoric și TTS opțional pe Linux
+ ├── Assets.hpp/cpp       — Încărcare dinamică a modelelor 3D, a livery-urilor și a activelor per circuit
+ ├── Rendering.hpp/cpp    — Shadow Pass, Forward+, HDR, Skybox, Ploaie, Racing Line, SSR, TAA, Light Shafts, Bloom, ACES
+ ├── UI.hpp/cpp           — Interfața Dear ImGui (Meniu, Garage, Live Timing, Track Map, Powertrain Dash, Race Control)
+ └── Clase de bază (spațiul de nume gps):
+      ├── gps::Window     (Window.h / Window.cpp)   — Context OpenGL 4.1 Core, GLFW, GLEW, HiDPI, sRGB, MSAA 4x
+      ├── gps::Camera     (Camera.hpp / Camera.cpp) — Cameră 3D (view matrix lookAt, yaw/pitch, deplasare)
+      ├── gps::Shader     (Shader.hpp / Shader.cpp) — Încărcare, compilare și linkare shadere GLSL
+      └── gps::Model3D    (Model3D.hpp / Model3D.cpp)
+           ├── tiny_obj_loader                    — Parsare fișiere .obj/.mtl
+           ├── stb_image                          — Încărcare texturi .png (sRGB vs. liniar)
+           └── gps::Mesh  (Mesh.hpp / Mesh.cpp)   — Gestionare VAO/VBO/EBO/instanceVBO și Draw / DrawInstanced
 ```
 
-- **`gps::Window`**: încapsulează `GLFWwindow*` și `WindowDimensions`; înregistrează `glfwSetErrorCallback` înainte de `glfwInit()`, configurează profilul OpenGL Core, sRGB și MSAA 4x și inițializează GLEW [2, 3].
-- **`gps::Camera`**: menține poziția, direcțiile locale (`cameraFrontDirection`, `cameraRightDirection`, `cameraUpDirection`) și unghiurile `yaw`/`pitch` (limitat la `[-89°, 89°]`), furnizând matricea `glm::lookAt` [4].
-- **`gps::Shader`**: citește sursele GLSL, verifică erorile de compilare/linkare și suportă atât programe grafice (`loadShader`), cât și compute shadere (`loadComputeShader`).
-- **`gps::Model3D`**: încarcă modele `.obj` prin `tiny_obj_loader` [6], gestionează cache-ul `loadedTextures` (separat după calea fișierului și spațiul de culoare sRGB vs. liniar) prin `stb_image` [7] și propagă comenzile de desenare și configurare a instanțelor către obiectele `gps::Mesh`.
-- **`gps::Mesh`**: configurează atributele de vertex (`0`: poziție, `1`: normală, `2`: coordonate UV, `3..6`: matrice `mat4` per instanță cu `glVertexAttribDivisor`) și execută desenarea standard, instanțiată sau indirectă.
+![Pit Stop activ la Box 1 Ferrari — mecanici animați și semafor LED](docs/screenshots/pit_stop_monza.png)
 
 ---
 
 ## 5. Prezentarea interfeței grafice utilizator / manual de utilizare
 
-### Compilare și rulare
+### Compilare, rulare și testare
 
-Proiectul utilizează un `Makefile` standard în rădăcină:
+Proiectul suportă atât compilarea cu **CMake** (recomandată pentru Windows, macOS și Linux, incluzând suita de teste **CTest**), cât și `Makefile`-ul clasic pe Linux:
 
 ```bash
-# Compilare completă (binar: ./opengl_app)
-make
+# Compilare cu CMake (binar: build-cmake/opengl_app) + rulare teste
+cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-cmake -j
+ctest --test-dir build-cmake --output-on-failure
 
-# Compilare și rulare imediată
-make run
-
-# Curățare fișiere obiect și binar
-make clean
+# Alternativ pe Linux cu Makefile (binar: ./opengl_app)
+make && make run
 ```
 
-### Panoul de control Dear ImGui (`F1 Night Control`)
+De asemenea, există arhive pre-compilate cross-platform pentru predare: `Simulator-Windows-x64.zip`, `Simulator-macOS-Universal.zip` și `Simulator-Linux-x86_64.tar.gz`.
 
-La pornire, panoul ImGui este afișat în colțul stânga-sus (poate fi ascuns/afișat oricând cu tasta **`H`**):
+### Elemente ale interfeței grafice (Dear ImGui)
 
-1. **Informații curente**: FPS, timp de cadru (`ms`), modul activ al camerei (`Free Cam`, `Chase Camera`, `Drive Mode`, `Presentation Tour`) și viteza monopostului focalizat (`m/s`).
-2. **Render Mode**: butoane radio `Solid`, `Wireframe`, `Point` și bifa `Flat shading`.
-3. **Lighting & Atmosphere**: bife pentru `Moon (directional)`, `Floodlights (point)`, `Track lights (120)`, contorul `Pines drawn: X / 204`, bife pentru `Car spotlight`, `Rain`, `Fog`, slidere pentru `Fog density` (`0.0–0.01`), `Exposure` (`0.2–4.0`), `Bloom` + `Bloom strength` (`0.0–3.0`), `Sky time` (`0–24 h`) și bifa `Animate sky`.
-4. **Post FX**: bife pentru `SSR`, `TAA`, slider `Motion blur` (`0.0–1.0`), `Light shafts` + `Shaft strength` (`0.0–3.0`) și `Parallax`.
-5. **Driving & Pit Stop**: afișează `Wetness`, `Car #`, slider-ul **`AI Pace`** (`0.75x – 1.30x`), compoziția curentă `Tires` cu indicator de culoare și `Next`, `Pit Status`, bara de progres `Pit Stop` (`0%–100%`), cronometrul de `Fresh Tire Boost` și butoanele **`Send Car to Pit Box (G)`**, **`Cycle Next Tire`** și **`Reset Pit`**.
-6. **Animations & Camera**: butoanele `Pause/Resume Animations`, `Reset Car`, `Chase Camera` și `Presentation Tour`.
+1. **Meniul principal (`##GrandPrixMenu`)**: alegerea circuitului (Monza, Silverstone, Monaco), a pilotului din grila 2026, distanța cursei, pneurile, camera, cutia de viteze, ambreiajul, asistența la boxe, realismul avariilor și al limitelor de pistă, vremea, acces la **Car Setup / Garage**, **Free Practice** și **START GRAND PRIX** (cu selecția formatului de grilă/calificări).
+2. **HUD-ul de cursă (`Broadcast HUD`, `Live Timing / Leaderboard` pe `J`, `Track Map & Telemetrie`, `Powertrain Dash`, `Team Radio`)**: afișează poziția, turul curent, timpii pe sectoare, uzura și temperatura pneurilor, graficul viteză/accelerație/frână pe ultimele `30 s`, treapta de viteză, RPM, combustibilul rămas, bateria ERS și mesajele radio.
+3. **Panoul de control live (`Race Control`, activat/ascuns cu `H`)**: FPS, timp de cadru, **Weather Director / Forecast**, **Pit strategy**, **Audio**, **Team Radio**, **Driving assists** (`ABS`, `Traction Control`, `Dynamic Racing Line`), **Tire telemetry** (temperaturi suprafață/miez, avarii aripă/podea/pneu), **Race controls** (declanșare VSC / Safety Car / Red Flag pentru demonstrație), **Render Mode** (`Solid` / `Wireframe` / `Point` / `Flat shading`), **Lighting & Atmosphere** și **Post FX** (`SSR`, `TAA`, `Motion blur`, `Light shafts`, `Parallax`).
+
+![Panoul de control Dear ImGui (Race Control, Weather Director, Tire Telemetry, Post FX)](docs/screenshots/imgui_control_panel.png)
+
+![Drive Mode în Chase Camera — Prompt de strategie Pit Crew și Track Map](docs/screenshots/drive_chase_hud.png)
 
 ### Tabel complet de taste și controale
 
 | Tastă / Control | Mod activ | Acțiune |
 |---|---|---|
-| `W` / `A` / `S` / `D` | Free Cam | Deplasare înainte / stânga / înapoi / dreapta (când UI este ascuns prin `H`) |
-| `Mouse` | Free Cam | Rotire cameră (*yaw* / *pitch*) când cursorul este capturat |
-| `Left` / `Right Shift` | Free Cam | Multiplică viteza camerei de `3x` |
-| `W` / `S` | Drive Mode | Accelerație / frână (menținerea `S` `0.2 s` la oprire cuplează marșarierul) |
+| `W` / `A` / `S` / `D` + `Mouse` | Free Cam | Deplasare și orientare cameră (`Shift` = viteză `3x`) |
+| `W` / `S` | Drive Mode / Grilă | Accelerație / frână (`S` `0.2 s` la oprire cuplează marșarierul); pe grilă dozează turația optimă |
 | `A` / `D` | Drive Mode | Bracaj roți față stânga / dreapta |
 | `Left` / `Right Shift` | Drive Mode | Frână de mână (supravirare controlată / drift) |
-| `C` | Oricare | Activează / dezactivează `Drive Mode` pe monopostul focalizat |
-| `V` | Oricare | Activează / dezactivează `Chase Camera` |
+| `Left Ctrl` | Grilă (Manual Clutch) | Menține ambreiajul apăsat și eliberează la stingerea celor 5 lumini roșii |
+| `Up` / `Down` | Drive Mode (Manual) | Schimbă treapta de viteză în sus / jos |
+| `C` | Oricare | Intră / ieși din **Drive Mode** pe monopostul focalizat |
+| `V` | Oricare | Parcurge camerele **Chase → Cockpit → T-Cam → Free** |
+| `←` / `→` | Cockpit / T-Cam | Privire laterală stânga / dreapta |
 | `P` | Oricare | Pornește / oprește turul orbital de prezentare (`Presentation Tour`) |
-| `B` | Non-Drive Mode | Comută focalizarea (spotul și camera) între cele 4 monoposturi |
-| `R` | Oricare | Resetează monopostul focalizat pe cel mai apropiat punct al pistei |
-| `E` | Oricare | Pornește secvența de Pit Stop dacă mașina este în zona boxelor |
-| `G` | Oricare | Trimite instantaneu monopostul focalizat în Pit Box și începe Pit Stop-ul |
-| `Space` | Oricare | Pune pe pauză / reia mișcarea mașinilor |
-| `H` | Oricare | Afișează / ascunde panoul Dear ImGui și eliberează/capturează cursorul |
-| `Tab` | UI ascuns | Capturează / eliberează cursorul mouse-ului |
-| `1` / `2` / `3` | Oricare | Mod randare: `Solid` (`GL_FILL`) / `Wireframe` (`GL_LINE`) / `Point` (`GL_POINT`) |
-| `4` | Oricare | Comută între `Smooth` și `Flat shading` |
-| `K` / `L` | Oricare | Activează / dezactivează reflectoarele (`Floodlights`) / farul mașinii (`Spotlight`) |
-| `F` / `-` / `=` | Oricare | Activează / dezactivează ceața / scade / crește densitatea ceții |
-| `O` / `[` / `]` | Oricare | Activează / dezactivează Bloom / scade / crește expunerea (`Exposure`) |
-| `T` | Oricare | Ciclează ora cerului (`0.5h` noapte, `6.2h` răsărit, `12.0h` zi, `18.3h` apus) |
-| `Z` / `X` | Oricare | Micșorează / mărește scara monopostului focalizat (`0.5x – 2.0x`) |
-| `Esc` | Oricare | Închide aplicația |
-
-*(Notă: când interfața ImGui este vizibilă, tastele `1–4`, `H` și `Esc` rămân active, iar navigarea `WASD` este blocată pentru a evita mișcarea accidentală în timpul editării setărilor.)*
+| `B` / `R` | Non-Drive / Oricare | Schimbă monopostul focalizat / resetează mașina pe cel mai apropiat punct al pistei |
+| `Q` / `Left Alt` | Drive Mode | Activează/dezactivează **DRS** / ține apăsat pentru **ERS Boost** |
+| `M` | Drive Mode | Activează / dezactivează limitatorul de `80 km/h` pe Pit Lane |
+| `U` / `Y` | Oricare | Ciclează următorul compus de pneuri / confirmă sau anulează **Box This Lap** (sau acceptă sugestia echipei) |
+| `E` / `G` | Free Practice | Declanșează Pit Stop în zona boxelor / trimite mașina direct în Pit Box |
+| `J` / `I` / `N` | Oricare | Afișează/ascunde **Live Timing** / cere raport **Team Radio** / oprește-pornește sunetul |
+| `F4` / `Space` / `F2` / `Esc` | Oricare | **Instant Replay** / pauză-reluare / revine la meniul de start / închide aplicația |
+| `H` / `Tab` | Oricare | Afișează / ascunde panoul `Race Control` / capturează-eliberează cursorul |
+| `1` / `2` / `3` / `4` | Oricare | Mod randare: `Solid` / `Wireframe` / `Point` / `Flat-Smooth shading` |
+| `K` / `L` | Oricare | Comută reflectoarele (`Floodlights`) / farul spot al mașinii |
+| `F` / `-` / `=` | Oricare | Comută ceața / scade / crește densitatea ceții |
+| `O` / `[` / `]` | Oricare | Comută Bloom / scade / crește expunerea (`Exposure`) |
+| `T` / `Z` / `X` | Oricare | Ciclează ora cerului (`0.5h`, `6.2h`, `12.0h`, `18.3h`) / scalează monopostul focalizat |
 
 ---
 
 ## 6. Concluzii și dezvoltări ulterioare
 
-Proiectul demonstrează integrarea coerentă a unui simulator 3D complet în OpenGL modern, combinând geometria procedurală și modelarea 3D (monoposturi F1 detaliate cu 3 livery-uri, tribună populată, panouri publicitare cu branduri reale inclusiv UTCN și LIDL, zonă de boxe cu mecanici animați) cu tehnici avansate de iluminare și post-procesare în timp real (Forward+ tiling, PCF shadows, HDR + Bloom + ACES, SSR, TAA, Light Shafts, GPU frustum culling).
+Proiectul demonstrează integrarea coerentă a unui simulator 3D complet de Formula 1 în OpenGL modern, îmbinând generarea procedurală de circuite reale (**Monza**, **Silverstone**, **Monaco**) cu o grilă completă de **20 de monoposturi**, camere multiple (**Free**, **Chase**, **Cockpit**, **T-Cam**, **Tour**), fizică la `120 Hz` (powertrain în 8 trepte, DRS/ERS, model termic al pneurilor, avarii la coliziuni), sistem interactiv de **Pit Stop** cu mecanici animați, **Race Control** complet (VSC, Safety Car, Red Flag, Blue Flags, penalizări), **Weather Director** dinamic, sinteză audio **miniaudio** cu **Team Radio** și un pipeline grafic complet în timp real (Forward+ tiled lighting, PCF shadows, HDR + Bloom + ACES, SSR, TAA, Light Shafts, Motion Blur, Parallax Mapping).
 
-Separarea clară a spațiilor de culoare (`GL_SRGB8_ALPHA8` pentru texturile de culoare și `GL_RGBA8` liniar pentru hărțile non-culoare), verificările explicite ale framebuffer-elor și corectarea coliziunilor AABB la arcul de start asigură o execuție stabilă și o experiență fluidă la `120 Hz` pentru fizica vehiculelor.
+Arhitectura modulară în `game_core` și suita de **10 teste automate CTest** (inclusiv `replay_tests`) asigură stabilitatea logicii de cursă, a reluărilor, a fizicii și a strategiei AI, iar compilarea cu **CMake** oferă executabile native pe Windows, macOS și Linux.
 
 **Direcții viitoare de dezvoltare**:
-- **Sistem audio 3D dinamic** (ex. folosind `miniaudio` [15] sau `OpenAL`): sintetizarea turației motorului V6 turbo-hibrid în funcție de viteză, sunet de pistoale pneumatice la Pit Stop, sunet de ploaie și coliziuni spațializate.
-- **Vedere cockpit (First-Person Helmet Cam)** și volan funcțional cu telemetrie integrată.
-- **Sistem de cronometrare pe tururi (*Lap Timer*) și clasament live** în panoul ImGui cu detecția trecerii liniei de start/finish și penalizări la depășirea limitei pistei.
+- **Multiplayer în rețea locală (LAN / UDP)** pentru dueluri directe între doi piloți pe aceeași pistă.
+- **Vedere Cockpit cu volan animat și ecran LED integrat** pe volanul 3D (treaptă, turație, delta).
+- **Export telemetrie CSV/JSON** pentru analiza post-cursă a tururilor și a temperaturilor de pneuri.
 
 ---
 
 ## 7. Referințe
 
-1. Khronos Group, *OpenGL 4.3 Core Profile Specification & OpenGL Shading Language (GLSL)*, https://www.khronos.org/opengl/
+1. Khronos Group, *OpenGL 4.1 / 4.3 Core Profile Specification & OpenGL Shading Language (GLSL)*, https://www.khronos.org/opengl/
 2. *GLFW: Multi-platform library for OpenGL, OpenGL ES, Vulkan, window and input*, https://www.glfw.org/
 3. *GLEW: The OpenGL Extension Wrangler Library*, https://glew.sourceforge.net/
 4. *GLM: OpenGL Mathematics*, https://github.com/g-truc/glm
@@ -282,8 +318,9 @@ Separarea clară a spațiilor de culoare (`GL_SRGB8_ALPHA8` pentru texturile de 
 8. *Blender Foundation — Blender 4.2 LTS & Python API (`bpy`)*, https://www.blender.org/
 9. *Poly Haven — Public Domain 3D Assets & PBR Textures*, https://polyhaven.com/
 10. Universitatea Tehnică din Cluj-Napoca (UTCN), *Sisteme de Prelucrare Grafică (SPG) — Suport de curs și lucrări de laborator (OpenGL, Modelare 3D, Iluminare Blinn-Phong, Shadow Mapping, Post-procesare)*.
-11. Edwin Catmull, Raphael Rom, *A Class of Local Interpolating Splines*, Computer Aided Geometric Design, 1974 (interpolare Catmull-Rom pentru traseul circuitului).
+11. Edwin Catmull, Raphael Rom, *A Class of Local Interpolating Splines*, Computer Aided Geometric Design, 1974 (interpolare Catmull-Rom pentru traseul circuitelor).
 12. James F. Blinn, *Models of Light Reflection for Computer Synthesized Pictures*, ACM SIGGRAPH Computer Graphics, 1977 (modelul de reflexie Blinn-Phong).
-13. Gil Gribb, Klaus Hartmann, *Fast Extraction of Viewing Frustum Planes from the World-View-Projection Matrix*, 2001 (utilizat în `shaders/cull.comp`).
+13. Gil Gribb, Klaus Hartmann, *Fast Extraction of Viewing Frustum Planes from the World-View-Projection Matrix*, 2001.
 14. Krzysztof Narkowicz, *ACES Filmic Tone Mapping Curve*, 2016 (curba de tone mapping din `shaders/postprocess.frag`).
-15. David Reid, *miniaudio — Single file audio playback and capture library* (propunere pentru extinderea audio în dezvoltări ulterioare), https://miniaud.io/
+15. David Reid, *miniaudio — Single file audio playback and capture library (v0.11.23)*, https://miniaud.io/
+16. *f1-circuits — Formula 1 circuit GeoJSON coordinates*, `tracks/LICENSE.txt`.

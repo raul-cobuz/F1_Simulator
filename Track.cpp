@@ -24,7 +24,10 @@ void loadSceneCoords() {
         if (j.contains("pit_stations_gl") && j["pit_stations_gl"].size() == TEAM_COUNT)
             for (int i = 0; i < TEAM_COUNT; ++i) pitStations[i] = get_vec3(j["pit_stations_gl"][i]);
         if (j.contains("car_start_gl")) coords.carStart = get_vec3(j["car_start_gl"]);
-        if (j.contains("track")) trackHalfWidth = j["track"].value("width", 14.0f) * 0.5f;
+        if (j.contains("track")) {
+            trackHalfWidth = j["track"].value("width", 14.0f) * 0.5f;
+            coords.tvTunnel = j["track"].value("tv_tunnel", std::array<float, 2>{});
+        }
         if (j.contains("car_forward_gl")) coords.carForward = get_vec3(j["car_forward_gl"]);
         if (j.contains("wheel_axle_gl")) coords.wheelAxle = get_vec3(j["wheel_axle_gl"]);
 

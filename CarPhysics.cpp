@@ -563,20 +563,19 @@ void resolveAiImpacts() {
             auto hit = carContact(car.pose[3], f, car.scale, other.pose[3], g, other.scale);
             if (hit.penetration <= 0) continue;
             float closing = glm::dot(other.speed*g - car.speed*f, hit.normal);
-            if (closing <= 4.f) {
-                float sideA = glm::dot(hit.normal, glm::vec3(-f.z, 0, f.x));
-                float sideB = glm::dot(-hit.normal, glm::vec3(-g.z, 0, g.x));
-                car.laneNudge = glm::clamp(car.laneNudge + sideA * hit.penetration * 0.35f, -3.0f, 3.0f);
-                other.laneNudge = glm::clamp(other.laneNudge + sideB * hit.penetration * 0.35f, -3.0f, 3.0f);
-                continue;
-            }
-            damagePair(car, f, other, g, hit, closing);
-            // Spline cars keep longitudinal speed and a separate lateral nudge.
-            // Remove the closing component in those coordinates.
+            if (closing > 4.f) damagePair(car, f, other, g, hit, closing);
+
+            // Split the overlap even if the cars are already moving apart.
+            // Persist the correction in spline coordinates for the next tick.
             auto deflect = [&](CarState& c, glm::vec3 heading, glm::vec3 normal) {
-                c.speed = std::max(0.f, c.speed + .5f*closing*glm::dot(normal,heading));
-                float side = glm::dot(normal,glm::vec3(-heading.z,0,heading.x));
-                c.laneNudge = glm::clamp(c.laneNudge + side*hit.penetration, -3.5f, 3.5f);
+                const glm::vec3 push = normal * (0.5f * hit.penetration);
+                const glm::vec3 right(-heading.z, 0, heading.x);
+                c.distance = wrapSplineDistance(c.distance + glm::dot(push, heading));
+                c.laneNudge = glm::clamp(c.laneNudge + glm::dot(push, right), -3.5f, 3.5f);
+                c.pose[3] += glm::vec4(push, 0.f);
+                updateCarTransforms(c);
+                if (closing > 0.f)
+                    c.speed = std::max(0.f, c.speed + .5f*closing*glm::dot(normal,heading));
             };
             deflect(car, f, hit.normal);
             deflect(other, g, -hit.normal);

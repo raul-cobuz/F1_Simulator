@@ -22,6 +22,7 @@ void shutdownImGui();
 void renderGrandPrix();
 void renderRaceAlertsHud();
 void renderPauseMenu();
+void renderReplayHud();
 
 void resetBroadcastHistory();
 void sampleBroadcastHistory();

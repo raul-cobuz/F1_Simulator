@@ -738,7 +738,7 @@ glm::vec3 currentPitSignalColor(int station) {
     bool anyServicing = false;
     bool anyRelease = false;
     bool anyApproaching = false;
-    for (const CarState& car : cars) {
+    for (const CarState& car : Replay::sceneCars()) {
         if (car.pitStation != station) continue;
         if (car.pitStopActive) anyServicing = true;
         else if (car.pitStopCooldown > 3.2f) anyRelease = true;
@@ -758,11 +758,14 @@ glm::vec3 currentPitSignalColor(int station) {
 }
 
 void computePitMechanicTransforms(int station, std::array<glm::mat4, 4>& outTransforms) {
-    int activeIndex = servicingCarAtStation(station);
-    bool active = activeIndex >= 0;
+    const auto& displayCars = Replay::sceneCars();
+    const auto servicing = std::find_if(displayCars.begin(), displayCars.end(), [station](const CarState& car) {
+        return !car.retired && car.pitStation == station && car.pitStopActive;
+    });
+    const bool active = servicing != displayCars.end();
     float t = (float)glfwGetTime();
     float p = active
-        ? glm::clamp(cars[activeIndex].pitStopTimer / cars[activeIndex].pitServiceDuration, 0.0f, 1.0f)
+        ? glm::clamp(servicing->pitStopTimer / servicing->pitServiceDuration, 0.0f, 1.0f)
         : 0.0f;
     float approach = active
         ? glm::smoothstep(0.0f, 0.22f, p) * (1.0f - glm::smoothstep(0.76f, 0.98f, p))
@@ -771,7 +774,7 @@ void computePitMechanicTransforms(int station, std::array<glm::mat4, 4>& outTran
         ? glm::smoothstep(0.20f, 0.28f, p) * (1.0f - glm::smoothstep(0.70f, 0.78f, p))
         : 0.0f;
 
-    glm::vec3 boxCenter = active ? glm::vec3(cars[activeIndex].renderPose[3]) : pitStations[station];
+    glm::vec3 boxCenter = active ? glm::vec3(servicing->renderPose[3]) : pitStations[station];
     boxCenter.y = 0.0f;
 
     for (int i = 0; i < 4; ++i) {
