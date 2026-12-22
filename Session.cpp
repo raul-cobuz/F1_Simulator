@@ -82,6 +82,7 @@ void resetFocusedCar() {
     state.overtakeTarget = -1;
     state.defendTimer = 0.0f;
     state.defendCooldown = 0.0f;
+    state.defendTarget = -1;
     state.velocity = glm::vec3(0.0f);
     state.steerAngle = 0.0f;
     state.roll = 0.0f;
@@ -293,8 +294,12 @@ void startQualifyingRound(int round) {
         car.shiftTimer = 0.0f;
         car.fuelKg = QUALI_FUEL_KG;
         car.initialFuelKg = QUALI_FUEL_KG;
+        car.engineMode = EngineMode::Push;
+        car.lapFuelNormalKg = 0.0f;
+        car.fuelPerLapEstimate = 0.0f;
         car.lowFuelWarned = false;
         car.criticalFuelWarned = false;
+        car.fuelAdviceAt = -1e9;
         car.rules.battery = 1.0f;
         if (i == selectedDriver) car.setup = clampGarageSetup(playerSetup);
         fitTires(car, 0, true); // Fresh preheated Soft tyres for Qualifying
@@ -522,9 +527,14 @@ void restartSuspendedRace() {
 
         car.strategy.decisionLap = -100;
         car.strategy.overcutBoxLap = -1;
+        car.strategy.pushUntilLap = -100;
+        car.strategy.modeHold = 0.0f;
         car.strategy.recoveryTime = 0;
         car.overtakeTarget = -1;
         car.defendCooldown = 0.0f;
+        car.defendTarget = -1;
+        car.engineMode = EngineMode::Normal;
+        car.lapFuelNormalKg = 0.0f;
         car.laneNudge = car.laneVelocity = car.overtakeTimer = car.defendTimer = 0.0f;
         car.steerAngle = car.roll = car.pitch = 0.0f;
         car.reverseHoldTime = 0.0f;
@@ -593,12 +603,18 @@ void startSession(bool practice, bool resetGridOrder) {
         cars[selectedDriver].nextTireCompound = selectedStartTyre;
     }
     updateCars(0);
-    float startFuel = startingFuelForSession(practice ? SessionPhase::Practice : SessionPhase::Racing, raceLaps);
-    for (auto& car : cars) {
-        car.fuelKg = startFuel;
-        car.initialFuelKg = startFuel;
+    float aiFuel = startingFuelForSession(practice ? SessionPhase::Practice : SessionPhase::Racing, raceLaps);
+    float playerFuel = practice ? PRACTICE_FUEL_KG : raceFuelLoadKg(raceLaps, playerFuelLoad);
+    for (int i = 0; i < CAR_COUNT; ++i) {
+        auto& car = cars[i];
+        car.fuelKg = (i == selectedDriver) ? playerFuel : aiFuel;
+        car.initialFuelKg = car.fuelKg;
+        car.engineMode = EngineMode::Normal;
+        car.lapFuelNormalKg = 0.0f;
+        car.fuelPerLapEstimate = 0.0f;
         car.lowFuelWarned = false;
         car.criticalFuelWarned = false;
+        car.fuelAdviceAt = -1e9;
         if (!practice) {
             car.speed = car.timing.trackSpeed = 0;
             car.gear = 0;

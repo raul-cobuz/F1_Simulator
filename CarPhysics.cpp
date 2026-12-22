@@ -180,7 +180,13 @@ float deploymentFraction(CarState& car, bool requested, float dt) {
 }
 
 void recoverEnergy(CarState& car, float speedLost) {
-    car.rules.battery = std::min(1.0f, car.rules.battery + ERS_REGEN_PER_SPEED_LOST * std::max(0.0f, speedLost));
+    float harvest = engineModeInfo(car.engineMode).harvestMult;
+    car.rules.battery = std::min(1.0f, car.rules.battery + ERS_REGEN_PER_SPEED_LOST * harvest * std::max(0.0f, speedLost));
+}
+
+EngineMode shiftEngineMode(EngineMode mode, int step) {
+    int next = glm::clamp(static_cast<int>(mode) + step, 0, ENGINE_MODE_COUNT - 1);
+    return static_cast<EngineMode>(next);
 }
 
 void updateCarTransforms(CarState& state, const glm::mat4& pose, float steerAngle, const std::array<float, 4>& wheelSpin) {
@@ -271,6 +277,7 @@ void rebaseCarTiming(CarState& car, float distance) {
     car.rules.drsAngle = 0.0f;
     car.rules.boosting = false;
     car.rules.slowTime = 0.0f;
+    car.lapFuelNormalKg = 0.0f;
 }
 
 void sampleTireContacts(CarState& car) {
@@ -673,7 +680,32 @@ float shiftLightsFraction(float rpm) {
 float startingFuelForSession(SessionPhase sessionPhase, int laps) {
     if (sessionPhase == SessionPhase::Qualifying) return QUALI_FUEL_KG;
     if (sessionPhase == SessionPhase::Practice) return PRACTICE_FUEL_KG;
-    return glm::clamp(laps * FUEL_KG_PER_LAP + 1.5f, 6.0f, MAX_FUEL_KG);
+    return glm::clamp(laps * nominalFuelPerLap() + 1.5f, 6.0f, MAX_FUEL_KG);
+}
+
+float nominalFuelPerLap() {
+    // Calibrated at Monza (5.79 km); shorter / longer circuits scale with distance,
+    // floored because slow street circuits spend longer per metre on the throttle.
+    if (lapLength <= 0.0f) return FUEL_KG_PER_LAP;
+    return FUEL_KG_PER_LAP * glm::clamp(lapLength / 5793.0f, 0.65f, 1.25f);
+}
+
+float raceFuelLoadKg(int laps, FuelLoad load) {
+    float standard = startingFuelForSession(SessionPhase::Racing, laps);
+    float perLap = nominalFuelPerLap();
+    // Light: ~22% under nominal (lighter car off the line, requires Save mode on straights).
+    // Heavy: an extra lap of margin for pushing, paid for with mass.
+    float kg = load == FuelLoad::Light ? laps * perLap * 0.78f
+             : load == FuelLoad::Heavy ? standard + perLap
+                                       : standard;
+    return glm::clamp(kg, 6.0f, MAX_FUEL_KG);
+}
+
+float carFuelPerLap(const CarState& car) {
+    float nominal = nominalFuelPerLap();
+    if (car.fuelPerLapEstimate <= 0.0f) return nominal;
+    // Trust the measured lap, but never let a single slow (pit / SC) lap distort it wildly.
+    return glm::clamp(car.fuelPerLapEstimate, 0.6f * nominal, 1.4f * nominal);
 }
 
 bool requestUpshift(CarState& car) {
@@ -709,16 +741,29 @@ bool requestDownshift(CarState& car) {
 void burnFuel(CarState& car, float throttle, float rpm, float dt) {
     if (dt <= 0.0f || car.fuelKg <= 0.0f) return;
     float rpmFrac = glm::clamp(rpm / ENGINE_REDLINE_RPM, 0.25f, 1.0f);
-    float kgPerSec = 0.0022f + 0.0235f * glm::clamp(throttle, 0.0f, 1.0f) * rpmFrac;
-    car.fuelKg = std::max(0.0f, car.fuelKg - kgPerSec * dt);
+    float fuelMult = engineModeInfo(car.engineMode).fuelMult;
+    float throttlePart = 0.0245f * glm::clamp(throttle, 0.0f, 1.0f) * rpmFrac;
+    float kgPerSec = 0.0022f + throttlePart * fuelMult;
+    float used = std::min(car.fuelKg, kgPerSec * dt);
+    car.fuelKg = std::max(0.0f, car.fuelKg - used);
+    car.lapFuelNormalKg += (0.0022f + throttlePart) * dt;
     if (&car == &cars[focusedCar] && phase == SessionPhase::Racing) {
-        float lapsLeft = car.fuelKg / FUEL_KG_PER_LAP;
+        float lapsLeft = car.fuelKg / carFuelPerLap(car);
         if (!car.lowFuelWarned && lapsLeft < 2.0f) {
             car.lowFuelWarned = true;
-            radioChannel.queue(RadioTopic::Report, "Low fuel warning. Under two laps of fuel remaining. Lift and coast.", 8.0);
+            radioChannel.queue(RadioTopic::Fuel, "Low fuel warning. Under two laps of fuel remaining. Switch to SAVE (7) and lift and coast.", 8.0);
         } else if (!car.criticalFuelWarned && lapsLeft < 0.5f) {
             car.criticalFuelWarned = true;
-            radioChannel.queue(RadioTopic::Report, "Critical fuel! Less than half a lap left.", 8.0);
+            radioChannel.queue(RadioTopic::Fuel, "Critical fuel! Less than half a lap left.", 8.0);
+        } else if (car.timing.completedLaps >= 1 && car.fuelKg > 0.01f && raceTime - car.fuelAdviceAt >= 35.0) {
+            float margin = fuelLapsMargin(car);
+            if (margin < -0.15f && car.engineMode != EngineMode::Save) {
+                car.fuelAdviceAt = raceTime;
+                radioChannel.queue(RadioTopic::Fuel, "Fuel target is negative. Switch to SAVE mode (7) to make the finish.", 10.0);
+            } else if (margin > 1.0f && car.engineMode == EngineMode::Save) {
+                car.fuelAdviceAt = raceTime;
+                radioChannel.queue(RadioTopic::Fuel, "Fuel margin healthy. Safe to return to NORMAL (8) or PUSH (9).", 10.0);
+            }
         }
     }
 }
@@ -796,6 +841,8 @@ void updateManualCar(CarState& state, float dt) {
     SuspensionEffects suspFx = setupSuspensionEffects(state.setup);
     DifferentialEffects diffFx = setupDifferentialEffects(state.setup);
     float maxDriveSpeed = DRIVE_MAX_SPEED * std::sqrt(grip) * fuelPaceFactor(state.fuelKg) / std::sqrt(dragMult);
+    const EngineModeInfo& engineFx = engineModeInfo(state.engineMode);
+    maxDriveSpeed *= engineFx.topSpeedMult;
     if (state.rules.drsActive) maxDriveSpeed /= std::sqrt(DRS_DRAG_FACTOR);
     if (hasPuncture(state)) maxDriveSpeed = std::min(maxDriveSpeed, 18.f);
     float steerInput = (pressedKeys[GLFW_KEY_A] ? 1.0f : 0.0f) - (pressedKeys[GLFW_KEY_D] ? 1.0f : 0.0f);
@@ -879,7 +926,7 @@ void updateManualCar(CarState& state, float dt) {
             float extraSpin = launchProgress < 1.0f ? launchWheelspin * (1.0f - launchProgress) : 0.0f;
             bool shiftCut = state.shiftTimer > 0.0f;
             float engineAccel = (!shiftCut && hasFuel && forwardSpeed < maxDriveSpeed)
-                ? gearWheelAccel(state.gear, state.rpm) * launch * massFactor : 0.0f;
+                ? gearWheelAccel(state.gear, state.rpm) * launch * massFactor * engineFx.powerMult : 0.0f;
             float ersAccel = (!shiftCut && hasFuel) ? ERS_ACCEL * boost * massFactor : 0.0f;
             float requested = engineAccel + ersAccel;
             appliedThrottle = (!shiftCut && hasFuel) ? 1.0f : 0.0f;

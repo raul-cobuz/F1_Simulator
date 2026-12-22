@@ -114,5 +114,94 @@ int main() {
     finishTimes[1] = 415.0;
     auto cls = finalClassification();
     check(cls.front() == 1 && cls.back() == 0, "DSQ driver without mandatory pit stop ranks at the bottom");
+
+    // Engine/ERS mode AI strategy & hysteresis.
+    phase = SessionPhase::Qualifying;
+    cars[0].fuelKg = QUALI_FUEL_KG;
+    check(chooseAiEngineMode(cars[0], false) == EngineMode::Push, "qualifying uses Push mode");
+
+    phase = SessionPhase::Racing;
+    raceLaps = 10;
+    control.flag = ControlFlag::Green;
+    cars[0].timing.completedLaps = 5;
+    cars[0].timing.splineT = 0.0; // 5 laps remaining
+    cars[0].fuelPerLapEstimate = FUEL_KG_PER_LAP;
+    cars[0].engineMode = EngineMode::Normal;
+    cars[0].strategy.pushUntilLap = -100;
+    cars[0].strategy.modeHold = 0.0f;
+
+    cars[0].fuelKg = 5.15f * FUEL_KG_PER_LAP; // thin margin (+0.15 laps)
+    check(chooseAiEngineMode(cars[0], true) == EngineMode::Save,
+          "thin fuel margin forces Save even when fighting");
+
+    cars[0].fuelKg = 6.2f * FUEL_KG_PER_LAP; // +1.2 laps margin
+    check(chooseAiEngineMode(cars[0], false) == EngineMode::Normal,
+          "cruising with healthy margin uses Normal");
+    check(chooseAiEngineMode(cars[0], true) == EngineMode::Push,
+          "fighting with healthy margin uses Push");
+    cars[0].strategy.pushUntilLap = 6;
+    check(chooseAiEngineMode(cars[0], false) == EngineMode::Push,
+          "undercut/overcut push window engages Push");
+    cars[0].strategy.pushUntilLap = -100;
+    control.flag = ControlFlag::SafetyCar;
+    check(chooseAiEngineMode(cars[0], true) == EngineMode::Save,
+          "Safety Car neutralisation banks fuel in Save mode");
+    control.flag = ControlFlag::Green;
+
+    // AI racecraft: difficulty presets, explicit defending & giving space side-by-side.
+    applyAiDifficulty(AiDifficulty::Rookie);
+    check(aiDifficulty == AiDifficulty::Rookie && aiPace < 0.95f, "Rookie difficulty reduces AI pace");
+    applyAiDifficulty(AiDifficulty::Legend);
+    check(aiDifficulty == AiDifficulty::Legend && aiPace > 1.0f, "Legend difficulty raises AI pace");
+
+    // Find a straight leading into a corner (< 180m ahead) for explicit defending test.
+    float defendDist = 300.0f;
+    for (float d = 0.0f; d < lapLength; d += 5.0f) {
+        if (std::abs(pathCurvature(d, 6.0f)) < 0.004f &&
+            std::abs(pathCurvature(d + 20.0f, 12.0f)) < 0.005f &&
+            std::abs(pathCurvature(d + 110.0f, 6.0f)) > 0.011f) {
+            defendDist = d;
+            break;
+        }
+    }
+    initCars();
+    raceTime = 60.0; // past lap-1 restraint
+    control.restartTime = 0.0;
+    carsMoving = true;
+    for (int i = 0; i < CAR_COUNT; ++i) {
+        cars[i].distance = wrapSplineDistance(defendDist + 500.0f + i * 25.0f);
+        cars[i].timing.completedLaps = 2;
+        cars[i].fuelKg = 20.0f;
+        cars[i].speed = 65.0f;
+    }
+    cars[0].distance = defendDist;
+    cars[0].aiLane = 0.0f;
+    cars[0].speed = 62.0f;
+    cars[0].timing.completedLaps = 2;
+    cars[0].defendTimer = 0.0f;
+    cars[0].defendCooldown = 0.0f;
+    cars[1].distance = wrapSplineDistance(defendDist - 14.0f);
+    cars[1].aiLane = 0.5f;
+    cars[1].speed = 74.0f;
+    cars[1].timing.completedLaps = 2;
+    cars[1].rules.drsActive = true;
+    updateCars(FIXED_DT);
+    check(cars[0].defendTimer > 0.0f && cars[0].defendTarget == 1,
+          "Legend AI explicitly defends on straight against faster attacker");
+
+    // Side-by-side space check: car 2 right next to car 3 must make car 2 leave space.
+    cars[2].distance = wrapSplineDistance(defendDist + 200.0f);
+    cars[2].aiLane = 0.6f;
+    cars[2].laneVelocity = 0.0f;
+    cars[2].speed = 65.0f;
+    cars[3].distance = wrapSplineDistance(defendDist + 200.5f);
+    cars[3].aiLane = -1.2f; // 1.8m lateral separation -> too tight, cars must open space
+    cars[3].laneVelocity = 0.0f;
+    cars[3].speed = 65.0f;
+    for (int step = 0; step < 120; ++step) updateCars(FIXED_DT);
+    check(std::abs(cars[2].aiLane - cars[3].aiLane) >= 2.5f,
+          "AI gives wheel-to-wheel space when side-by-side");
+
+    applyAiDifficulty(AiDifficulty::Professional);
     return 0;
 }

@@ -106,8 +106,13 @@ void initCars() {
         state.shiftTimer = 0.0f;
         state.fuelKg = PRACTICE_FUEL_KG;
         state.initialFuelKg = PRACTICE_FUEL_KG;
+        state.engineMode = EngineMode::Normal;
+        state.lapFuelNormalKg = 0.0f;
+        state.fuelPerLapEstimate = 0.0f;
         state.lowFuelWarned = false;
         state.criticalFuelWarned = false;
+        state.fuelAdviceAt = -1e9;
+        state.defendTarget = -1;
         state.laneOffset = slotLane;
         state.aiLane = slotLane;
         state.distance = slotDist;

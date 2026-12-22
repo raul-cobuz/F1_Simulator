@@ -116,6 +116,54 @@ inline constexpr float FUEL_KG_PER_LAP = 1.98f;
 inline constexpr float QUALI_FUEL_KG = 5.0f;
 inline constexpr float PRACTICE_FUEL_KG = 25.0f;
 
+// Engine / ERS power-unit modes. Normal is the calibrated baseline; Save trades
+// straight-line pace for fuel and extra ERS harvest, Push does the opposite.
+enum class EngineMode { Save, Normal, Push };
+inline constexpr int ENGINE_MODE_COUNT = 3;
+
+struct EngineModeInfo {
+    const char* name;
+    const char* shortName;
+    float powerMult;    // ICE wheel acceleration
+    float topSpeedMult; // straight-line speed ceiling
+    float fuelMult;     // fuel flow on throttle
+    float harvestMult;  // ERS regeneration under braking / lift-and-coast
+};
+
+inline constexpr std::array<EngineModeInfo, ENGINE_MODE_COUNT> ENGINE_MODES{{
+    {"Fuel Save", "SAVE", 0.92f, 0.985f, 0.78f, 1.40f},
+    {"Normal",    "NORM", 1.00f, 1.000f, 1.00f, 1.00f},
+    {"Push",      "PUSH", 1.06f, 1.012f, 1.24f, 0.70f},
+}};
+
+inline const EngineModeInfo& engineModeInfo(EngineMode mode) {
+    return ENGINE_MODES[static_cast<size_t>(mode)];
+}
+
+// Race fuel load chosen by the player in the race menu.
+enum class FuelLoad { Light, Standard, Heavy };
+
+// AI difficulty presets drive pace and racecraft behaviour.
+enum class AiDifficulty { Rookie, Amateur, Professional, Legend };
+inline constexpr int AI_DIFFICULTY_COUNT = 4;
+
+struct AiDifficultyProfile {
+    const char* name;
+    float pace;            // default AI pace multiplier
+    float aggression;      // 0..1 overtake willingness (speed delta / gap window)
+    float defending;       // 0..1 how readily and how long the AI defends
+    float mistakeMult;     // scales the corner-mistake probability
+    float spaceMargin;     // extra lateral metres left when wheel-to-wheel
+    float firstLapCaution; // 0..1 lap-1 / restart restraint
+};
+
+inline constexpr std::array<AiDifficultyProfile, AI_DIFFICULTY_COUNT> AI_DIFFICULTIES{{
+    {"Rookie",       0.90f, 0.30f, 0.25f, 1.70f, 0.45f, 1.00f},
+    {"Amateur",      0.95f, 0.55f, 0.55f, 1.30f, 0.30f, 0.85f},
+    {"Professional", 1.00f, 0.75f, 0.80f, 1.00f, 0.15f, 0.65f},
+    {"Legend",       1.05f, 0.95f, 1.00f, 0.60f, 0.05f, 0.45f},
+}};
+
 struct TireThermalProfile {
     float optimalMin;
     float optimalMax;
@@ -273,6 +321,8 @@ struct RaceRules {
 struct AiStrategy {
     int decisionLap = -100;
     int overcutBoxLap = -1;
+    int pushUntilLap = -100;   // in-lap / out-lap push window for undercut or overcut
+    float modeHold = 0;        // hysteresis before the next engine-mode change
     double nextMistakeCheck = 0;
     float recoveryTime = 0;
     unsigned randomState = 1;
@@ -304,8 +354,12 @@ struct CarState {
     float shiftTimer = 0.0f;
     float fuelKg = PRACTICE_FUEL_KG;
     float initialFuelKg = PRACTICE_FUEL_KG;
+    EngineMode engineMode = EngineMode::Normal;
+    float lapFuelNormalKg = 0.0f;     // fuel burned this lap, normalised to Normal mode
+    float fuelPerLapEstimate = 0.0f;  // measured Normal-mode burn of the last full lap (0 = unknown)
     bool lowFuelWarned = false;
     bool criticalFuelWarned = false;
+    double fuelAdviceAt = -1e9;       // last fuel-target radio call
     float audioSlip = 0, audioThrottle = 0;
     float brakeTelemetry = 0;
     float distance = 0.0f;
@@ -326,6 +380,7 @@ struct CarState {
     float defendTimer = 0.0f;
     float defendCooldown = 0.0f;
     float defendLane = 0.0f;
+    int defendTarget = -1;
     float reverseHoldTime = 0.0f;
     bool reverseArmed = false;
     bool manual = false;

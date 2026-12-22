@@ -78,6 +78,42 @@ int main() {
     float coastingLeft = car.fuelKg;
     check(fullThrottleLeft < coastingLeft && fullThrottleLeft < 10.0f, "full throttle burns more fuel than coasting");
 
+    // 7. Engine/ERS modes (Save / Normal / Push) & Race Fuel Load.
+    check(shiftEngineMode(EngineMode::Normal, -1) == EngineMode::Save, "shiftEngineMode down selects Save");
+    check(shiftEngineMode(EngineMode::Save, -1) == EngineMode::Save, "shiftEngineMode clamps at Save");
+    check(shiftEngineMode(EngineMode::Normal, 1) == EngineMode::Push, "shiftEngineMode up selects Push");
+    check(shiftEngineMode(EngineMode::Push, 1) == EngineMode::Push, "shiftEngineMode clamps at Push");
+
+    auto burnInMode = [](EngineMode mode) {
+        CarState c;
+        c.fuelKg = 20.0f;
+        c.engineMode = mode;
+        burnFuel(c, 1.0f, 11000.0f, 10.0f);
+        return 20.0f - c.fuelKg;
+    };
+    float saveBurn = burnInMode(EngineMode::Save);
+    float normBurn = burnInMode(EngineMode::Normal);
+    float pushBurn = burnInMode(EngineMode::Push);
+    check(saveBurn < normBurn && normBurn < pushBurn, "fuel burn scales Save < Normal < Push");
+
+    auto regenInMode = [](EngineMode mode) {
+        CarState c;
+        c.rules.battery = 0.2f;
+        c.engineMode = mode;
+        recoverEnergy(c, 30.0f);
+        return c.rules.battery - 0.2f;
+    };
+    check(regenInMode(EngineMode::Save) > regenInMode(EngineMode::Normal) &&
+          regenInMode(EngineMode::Normal) > regenInMode(EngineMode::Push),
+          "ERS regen scales Save > Normal > Push");
+
+    lapLength = 5793.0f;
+    float lightFuel = raceFuelLoadKg(10, FuelLoad::Light);
+    float stdFuel = raceFuelLoadKg(10, FuelLoad::Standard);
+    float heavyFuel = raceFuelLoadKg(10, FuelLoad::Heavy);
+    check(lightFuel < stdFuel && stdFuel < heavyFuel, "raceFuelLoadKg orders Light < Standard < Heavy");
+    check(lightFuel < 10.0f * nominalFuelPerLap(), "Light fuel load requires fuel management");
+
     // Exercise direction changes through the same inputs as player driving.
     phase = SessionPhase::Qualifying;
     carsMoving = true;

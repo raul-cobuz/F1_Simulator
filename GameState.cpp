@@ -110,6 +110,17 @@ float menuOrbitAngle = 0.55f;
 int focusedCar = 0;
 bool carsMoving = true;
 float aiPace = 1.00f;
+AiDifficulty aiDifficulty = AiDifficulty::Professional;
+FuelLoad playerFuelLoad = FuelLoad::Standard;
+
+const AiDifficultyProfile& aiProfile() {
+    return AI_DIFFICULTIES[static_cast<size_t>(aiDifficulty)];
+}
+
+void applyAiDifficulty(AiDifficulty difficulty) {
+    aiDifficulty = difficulty;
+    aiPace = aiProfile().pace;
+}
 std::vector<Aabb> colliders;
 std::vector<glm::vec3> splinePoints;
 std::vector<glm::vec3> splineTangents;

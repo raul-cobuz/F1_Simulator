@@ -287,6 +287,9 @@ bool commitAiPitCall(int i) {
     if (decision.call == PitCall::StayOut) return false;
     bool extending = decision.call == PitCall::Extend;
     car.strategy.overcutBoxLap = extending ? car.timing.completedLaps + 1 : -1;
+    if (decision.call == PitCall::Undercut || decision.call == PitCall::Extend) {
+        car.strategy.pushUntilLap = car.timing.completedLaps + 2;
+    }
     if (!extending && !car.explicitPitTyres) car.nextTireCompound = decision.compound;
     if (phase == SessionPhase::Racing && (i == focusedCar ||
         std::abs(car.timing.raceProgress()-cars[focusedCar].timing.raceProgress())*lapLength < 200)) {

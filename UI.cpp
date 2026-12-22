@@ -63,6 +63,12 @@ void renderRaceStatus(const CarState& car) {
     else ImGui::TextDisabled("DRS Unavailable");
     ImGui::SameLine();
     ImGui::Text("| ERS %.0f%%%s", rules.battery * 100.0f, rules.boosting ? " BOOST" : "");
+    ImGui::SameLine();
+    const EngineModeInfo& eng = engineModeInfo(car.engineMode);
+    ImVec4 engCol = car.engineMode == EngineMode::Save ? ImVec4(0.35f, 0.88f, 1.0f, 1.0f)
+                  : car.engineMode == EngineMode::Push ? ImVec4(1.0f, 0.50f, 0.25f, 1.0f)
+                                                       : ImVec4(0.85f, 0.88f, 0.92f, 1.0f);
+    ImGui::TextColored(engCol, "| %s", eng.shortName);
     if (car.manual) {
         ImGui::SameLine();
         if (pitAssistMode == PitAssistMode::Assisted) {
@@ -632,8 +638,26 @@ void renderUI() {
     else std::snprintf(gearBuf, sizeof(gearBuf), "%d", focusHudCar.gear);
     ImGui::Text("Mode: %s | %.0f km/h | Gear %s | %.0f RPM",
                 currentModeLabel(), std::abs(focusHudCar.speed) * 3.6f, gearBuf, focusHudCar.rpm);
-    ImGui::Text("Fuel: %.1f kg (%.1f laps) | Mass: %.0f kg",
-                focusHudCar.fuelKg, focusHudCar.fuelKg / FUEL_KG_PER_LAP, DRY_CAR_MASS_KG + focusHudCar.fuelKg);
+    float focusLapsLeft = focusHudCar.fuelKg / carFuelPerLap(focusHudCar);
+    if (phase == SessionPhase::Racing) {
+        float margin = fuelLapsMargin(focusHudCar);
+        ImGui::Text("Fuel: %.1f kg (%.1f L | %+.1f margin) | Mass: %.0f kg",
+                    focusHudCar.fuelKg, focusLapsLeft, margin, DRY_CAR_MASS_KG + focusHudCar.fuelKg);
+    } else {
+        ImGui::Text("Fuel: %.1f kg (%.1f laps) | Mass: %.0f kg",
+                    focusHudCar.fuelKg, focusLapsLeft, DRY_CAR_MASS_KG + focusHudCar.fuelKg);
+    }
+    ImGui::TextUnformatted("Engine:");
+    for (int m = 0; m < ENGINE_MODE_COUNT; ++m) {
+        ImGui::SameLine();
+        EngineMode modeVal = static_cast<EngineMode>(m);
+        bool activeMode = focusHudCar.engineMode == modeVal;
+        if (activeMode) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.52f, 0.34f, 1.0f));
+        char btnLabel[32];
+        std::snprintf(btnLabel, sizeof(btnLabel), "%s [%d]", ENGINE_MODES[m].shortName, 7 + m);
+        if (ImGui::SmallButton(btnLabel)) cars[focusedCar].engineMode = modeVal;
+        if (activeMode) ImGui::PopStyleColor();
+    }
     ImGui::Checkbox("Live Timing (J)", &showLiveTiming);
     ImGui::Checkbox("Broadcast HUD", &showBroadcastHud);
     if (ImGui::CollapsingHeader("Weather Director / Forecast")) renderWeatherPanel();
@@ -706,6 +730,7 @@ void renderUI() {
         ImGui::TextUnformatted("Drive Mode");
         ImGui::BulletText("Q  Toggle DRS when available");
         ImGui::BulletText("Left Alt  Hold with throttle for ERS");
+        ImGui::BulletText("7 / 8 / 9  Engine Mode: Save / Normal / Push (F5 cycle)");
         ImGui::BulletText("Up / Down (or . / ,)  Shift gears (Manual / Override)");
         ImGui::BulletText("M  Toggle 80 km/h pit limiter (Manual Pit Mode)");
         ImGui::BulletText("S  Brake and recharge ERS");
@@ -786,6 +811,10 @@ void renderUI() {
         ImGui::EndCombo();
     }
     ImGui::EndDisabled();
+    int diffIdx = static_cast<int>(aiDifficulty);
+    if (ImGui::Combo("AI Difficulty", &diffIdx, "Rookie\0Amateur\0Professional\0Legend\0")) {
+        applyAiDifficulty(static_cast<AiDifficulty>(diffIdx));
+    }
     ImGui::SliderFloat("AI Pace", &aiPace, 0.75f, 1.30f, "%.2fx");
     glm::vec3 focusPos(focus.renderPose[3]);
     const TireCompoundInfo& currentTire = TIRE_COMPOUNDS[focus.tireCompound];
@@ -944,16 +973,25 @@ void renderPowertrainHud() {
     ImGui::SameLine(196.0f);
     ImGui::Text("%5.0f RPM", car.rpm);
 
-    float lapsFuel = car.fuelKg / FUEL_KG_PER_LAP;
+    float lapsFuel = car.fuelKg / carFuelPerLap(car);
+    float margin = phase == SessionPhase::Racing ? fuelLapsMargin(car) : 0.0f;
     ImVec4 fuelCol = car.fuelKg <= 0.01f ? ImVec4(1.0f, 0.24f, 0.20f, 1.0f)
-                   : lapsFuel < 1.0f     ? ImVec4(1.0f, 0.36f, 0.26f, 1.0f)
-                   : lapsFuel < 2.5f     ? ImVec4(1.0f, 0.80f, 0.24f, 1.0f)
-                                         : ImVec4(0.42f, 0.90f, 0.58f, 1.0f);
+                   : (phase == SessionPhase::Racing ? margin < -0.1f : lapsFuel < 1.0f) ? ImVec4(1.0f, 0.36f, 0.26f, 1.0f)
+                   : (phase == SessionPhase::Racing ? margin < 0.3f : lapsFuel < 2.5f)  ? ImVec4(1.0f, 0.80f, 0.24f, 1.0f)
+                                                                                      : ImVec4(0.42f, 0.90f, 0.58f, 1.0f);
     if (car.fuelKg <= 0.01f) {
         ImGui::TextColored(fuelCol, "FUEL EMPTY");
+    } else if (phase == SessionPhase::Racing) {
+        ImGui::TextColored(fuelCol, "FUEL %.1fkg (%+.1fL)", car.fuelKg, margin);
     } else {
         ImGui::TextColored(fuelCol, "FUEL %.1f kg (%.1f L)", car.fuelKg, lapsFuel);
     }
+    ImGui::SameLine();
+    const EngineModeInfo& modeInf = engineModeInfo(car.engineMode);
+    ImVec4 modeCol = car.engineMode == EngineMode::Save ? ImVec4(0.35f, 0.88f, 1.0f, 1.0f)
+                   : car.engineMode == EngineMode::Push ? ImVec4(1.0f, 0.52f, 0.24f, 1.0f)
+                                                        : ImVec4(0.78f, 0.84f, 0.90f, 1.0f);
+    ImGui::TextColored(modeCol, "| %s", modeInf.shortName);
     ImGui::SameLine();
     ImGui::TextDisabled("| ERS %.0f%% | %s | ESC", car.rules.battery * 100.0f,
                         gearboxMode == GearboxMode::Manual ? "MAN" : "AUTO");
@@ -1059,6 +1097,30 @@ void renderGrandPrix() {
             const char* shortNames[] = {"Soft", "Medium", "Hard"};
             ImGui::RadioButton(shortNames[c], &selectedStartTyre, c);
             ImGui::PopStyleColor();
+        }
+
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Fuel Load");
+        int fuelIdx = static_cast<int>(playerFuelLoad);
+        char lightLbl[40], stdLbl[40], heavyLbl[40];
+        std::snprintf(lightLbl, sizeof(lightLbl), "Light (%.1f kg)", raceFuelLoadKg(raceLaps, FuelLoad::Light));
+        std::snprintf(stdLbl, sizeof(stdLbl), "Standard (%.1f kg)", raceFuelLoadKg(raceLaps, FuelLoad::Standard));
+        std::snprintf(heavyLbl, sizeof(heavyLbl), "Heavy (%.1f kg)", raceFuelLoadKg(raceLaps, FuelLoad::Heavy));
+        ImGui::RadioButton(lightLbl, &fuelIdx, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton(stdLbl, &fuelIdx, 1);
+        ImGui::SameLine();
+        ImGui::RadioButton(heavyLbl, &fuelIdx, 2);
+        playerFuelLoad = static_cast<FuelLoad>(fuelIdx);
+
+        ImGui::Spacing();
+        ImGui::TextUnformatted("AI Difficulty");
+        int menuDiff = static_cast<int>(aiDifficulty);
+        for (int d = 0; d < AI_DIFFICULTY_COUNT; ++d) {
+            if (d != 0) ImGui::SameLine();
+            if (ImGui::RadioButton(AI_DIFFICULTIES[d].name, &menuDiff, d)) {
+                applyAiDifficulty(static_cast<AiDifficulty>(d));
+            }
         }
 
         ImGui::Spacing();
@@ -1318,7 +1380,7 @@ void renderGrandPrix() {
         else if (me.rules.drsAvailable) ImGui::TextColored(yellow, " | DRS READY (Q)");
         else ImGui::TextDisabled(" | ERS %.0f%%", me.rules.battery * 100.0f);
 
-        ImGui::TextDisabled("Q: DRS (Free) | Left Alt: ERS | R: Restart Lap | V: Camera | F2: Menu");
+        ImGui::TextDisabled("Q: DRS (Free) | Alt: ERS | 7/8/9: Engine | R: Restart | V: Cam | F2: Menu");
         ImGui::End();
         return;
     }
@@ -1842,6 +1904,16 @@ void renderPauseMenu() {
     ImGui::RadioButton("Manual##PausePit", &pausePitIdx, 1);
     pitAssistMode = (pausePitIdx == 0) ? PitAssistMode::Assisted : PitAssistMode::Manual;
 
+    int pauseEngIdx = static_cast<int>(cars[selectedDriver].engineMode);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::Combo("Engine##PauseEng", &pauseEngIdx, "Engine: Fuel Save (7)\0Engine: Normal (8)\0Engine: Push (9)\0")) {
+        cars[selectedDriver].engineMode = static_cast<EngineMode>(pauseEngIdx);
+    }
+    int pauseDiffIdx = static_cast<int>(aiDifficulty);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::Combo("Difficulty##PauseDiff", &pauseDiffIdx, "AI: Rookie\0AI: Amateur\0AI: Professional\0AI: Legend\0")) {
+        applyAiDifficulty(static_cast<AiDifficulty>(pauseDiffIdx));
+    }
     int pauseDmgIdx = static_cast<int>(damageMode);
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::Combo("Damage##PauseDmg", &pauseDmgIdx, "Damage: None\0Damage: Low\0Damage: Medium\0Damage: Ultra-Realistic\0")) {

@@ -185,6 +185,24 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
         return;
     }
 
+    if (driveMode && key == GLFW_KEY_7) {
+        cars[focusedCar].engineMode = EngineMode::Save;
+        return;
+    }
+    if (driveMode && key == GLFW_KEY_8) {
+        cars[focusedCar].engineMode = EngineMode::Normal;
+        return;
+    }
+    if (driveMode && key == GLFW_KEY_9) {
+        cars[focusedCar].engineMode = EngineMode::Push;
+        return;
+    }
+    if (driveMode && key == GLFW_KEY_F5) {
+        CarState& focus = cars[focusedCar];
+        focus.engineMode = static_cast<EngineMode>((static_cast<int>(focus.engineMode) + 1) % ENGINE_MODE_COUNT);
+        return;
+    }
+
     if (showUI && key != GLFW_KEY_1 && key != GLFW_KEY_2 && key != GLFW_KEY_3 && key != GLFW_KEY_4) return;
 
     switch (key) {

@@ -26,14 +26,16 @@
       }
     },
     footer: context {
-      set text(size: 8.5pt, fill: muted)
-      line(length: 100%, stroke: 0.5pt + border)
-      v(4pt)
-      grid(
-        columns: (1fr, auto),
-        if author != none { author } else { [] },
-        [Pagina #counter(page).display() / #counter(page).final().first()],
-      )
+      if counter(page).get().first() > 1 {
+        set text(size: 8.5pt, fill: muted)
+        line(length: 100%, stroke: 0.5pt + border)
+        v(4pt)
+        grid(
+          columns: (1fr, auto),
+          if author != none { author } else { [] },
+          [Pagina #counter(page).display() / #counter(page).final().first()],
+        )
+      }
     },
   )
 
@@ -85,41 +87,61 @@
     inset: (x: 4pt, y: 1pt),
   )[#it]
 
-  block(below: 1.2em, sticky: true)[
+  block(width: 100%, height: 100%)[
     #if logo != none [
       #grid(
         columns: (1fr, auto),
         align: (left + horizon, right + horizon),
         [
           #if version != none [
-            #text(size: 9pt, weight: "bold", fill: accent)[#upper(version)]
-          ]
-          #if author != none [
-            #v(0.25em)
-            #text(size: 9.5pt, weight: "bold", fill: ink)[#author]
+            #text(size: 9.5pt, weight: "bold", fill: accent)[#upper(version)]
           ]
         ],
         logo,
       )
-      #v(0.6em)
-    ] else [
-      #if version != none [
-        #text(size: 9pt, weight: "bold", fill: accent)[#upper(version)]
-        #v(0.2em)
-      ]
-      #if author != none [
-        #text(size: 9.5pt, weight: "bold", fill: ink)[#author]
-        #v(0.2em)
-      ]
+    ] else if version != none [
+      #text(size: 9.5pt, weight: "bold", fill: accent)[#upper(version)]
     ]
-    #text(size: 21pt, weight: "bold", fill: ink)[#title]
+
+    #v(1fr)
+
+    #line(length: 64pt, stroke: 2.5pt + accent)
+    #v(0.8em)
+    #text(size: 26pt, weight: "bold", fill: ink)[#title]
     #if subtitle != none [
-      #v(0.3em)
-      #text(size: 11pt, fill: muted)[#subtitle]
+      #v(0.6em)
+      #text(size: 12pt, fill: muted)[#subtitle]
     ]
-    #v(0.7em)
+    #v(1.1em)
     #line(length: 100%, stroke: 1.2pt + accent)
+
+    #v(1.3fr)
+
+    #if author != none or version != none [
+      #block(
+        fill: surface,
+        stroke: (left: 3pt + accent, rest: 0.5pt + border),
+        radius: 4pt,
+        inset: 14pt,
+        width: 100%,
+      )[
+        #if author != none [
+          #text(size: 9pt, weight: "bold", fill: accent)[AUTOR]
+          #v(0.2em)
+          #text(size: 11pt, weight: "bold", fill: ink)[#author]
+        ]
+        #if author != none and version != none [
+          #v(0.6em)
+        ]
+        #if version != none [
+          #text(size: 9pt, weight: "bold", fill: accent)[PROIECT]
+          #v(0.2em)
+          #text(size: 10pt, fill: ink)[#version]
+        ]
+      ]
+    ]
   ]
+  pagebreak()
 
   body
 }
