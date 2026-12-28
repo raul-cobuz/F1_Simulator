@@ -624,6 +624,7 @@ void updateRaceAudio(float dt) {
 void cleanup() {
     RaceAudio::stop();
     shutdownImGui();
+    destroyPostProcessFBOs();
     sceneAssets.clear();
     for (auto& asset : carBodies) asset.reset();
     for (auto& asset : carHelmets) asset.reset();
@@ -635,6 +636,8 @@ void cleanup() {
     pineTreeAsset.reset();
     pitBoxAsset.reset();
     pitMechanicAsset.reset();
+    if (detailNormalMap) { glDeleteTextures(1, &detailNormalMap); detailNormalMap = 0; }
+    if (roughnessMap) { glDeleteTextures(1, &roughnessMap); roughnessMap = 0; }
     if (racingLineVAO) { glDeleteVertexArrays(1, &racingLineVAO); racingLineVAO = 0; }
     if (racingLineVBO) { glDeleteBuffers(1, &racingLineVBO); racingLineVBO = 0; }
     if (racingLineShader.shaderProgram) { glDeleteProgram(racingLineShader.shaderProgram); racingLineShader.shaderProgram = 0; }

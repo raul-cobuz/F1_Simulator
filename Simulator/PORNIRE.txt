@@ -1,0 +1,4 @@
+Extrage dosarul Simulator și deschide opengl_app.
+Păstrează subdirectoarele lângă executabil.
+În timpul sesiunii, apasă F4 pentru Instant Replay.
+Linux x86-64, sesiune grafică și driver video cu suport pentru OpenGL 4.1.

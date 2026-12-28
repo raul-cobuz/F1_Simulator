@@ -15,8 +15,10 @@ uniform float wetness;
 // shortcut: depth-derived normals + fixed step count; upgrade to a G-buffer normal and
 // hierarchical (Hi-Z) tracing if reflections smear on thin geometry.
 void main() {
-    vec3 scene = texture(sceneTexture, vTexCoord).rgb;
-    if (wetness <= 0.001) { fColor = vec4(scene, 1.0); return; }
+    vec4 source = texture(sceneTexture, vTexCoord);
+    vec3 scene = source.rgb;
+    float ssrWeight = clamp(2.0 - source.a, 0.0, 1.0);
+    if (ssrWeight <= 0.001 || wetness <= 0.001) { fColor = vec4(scene, 1.0); return; }
 
     float depth = texture(depthTexture, vTexCoord).r;
     if (depth >= 0.9999) { fColor = vec4(scene, 1.0); return; }
@@ -61,5 +63,5 @@ void main() {
 
     // Sky fallback: geometry traces miss open sky, so add the horizon colour at grazing angles.
     vec3 reflection = hit * hitMask + skyColor * (1.0 - hitMask) * 0.5;
-    fColor = vec4(scene + reflection * fresnel * wetness * 0.85, 1.0);
+    fColor = vec4(scene + reflection * fresnel * wetness * ssrWeight * 0.85, 1.0);
 }

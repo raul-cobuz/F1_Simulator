@@ -11,6 +11,7 @@ layout(location = 6) in vec4 instanceRow3;
 uniform mat4 model;
 uniform mat4 prevModel;
 uniform mat4 view;
+uniform vec4 reflectionPlane;
 uniform mat4 projection;
 uniform mat4 currUnjitteredVP;
 uniform mat4 prevUnjitteredVP;
@@ -31,6 +32,7 @@ void main() {
     mat4 finalPrevModel = useInstancing ? prevModel * instanceMatrix : prevModel;
     vec4 worldPosition = finalModel * vec4(vPosition, 1.0);
     vec4 prevWorldPosition = finalPrevModel * vec4(vPosition, 1.0);
+    gl_ClipDistance[0] = dot(reflectionPlane, worldPosition);
     fPosition = worldPosition.xyz;
     fNormal = useInstancing ? mat3(instanceMatrix) * vNormal : normalMatrix * vNormal;
     fTexCoords = vTexCoords;

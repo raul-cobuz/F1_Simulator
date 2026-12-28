@@ -6,7 +6,6 @@ out vec4 fColor;
 
 uniform sampler2D sceneTexture;
 uniform sampler2D bloomTexture;
-uniform sampler2D shaftTexture;
 uniform sampler2D depthTexture;
 uniform sampler2D velocityTexture;
 uniform mat4 invViewProjection;
@@ -14,7 +13,6 @@ uniform mat4 prevViewProjection;
 uniform float exposure;
 uniform float bloomStrength;
 uniform float motionBlur;
-uniform float lightShaftStrength;
 
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51;
@@ -53,7 +51,6 @@ void main() {
 
     vec3 hdr = scene;
     if (bloomStrength > 0.0001) hdr += texture(bloomTexture, vTexCoord).rgb * bloomStrength;
-    if (lightShaftStrength > 0.0001) hdr += texture(shaftTexture, vTexCoord).rgb * lightShaftStrength;
     vec3 mapped = acesToneMap(hdr * exposure);
     mapped = pow(mapped, vec3(1.0 / 2.2));
     fColor = vec4(mapped, 1.0);

@@ -12,6 +12,7 @@
 #include <glm/glm.hpp>
 
 #include "Shader.hpp"
+#include "Frustum.hpp"
 
 #include <string>
 #include <vector>
@@ -59,13 +60,21 @@ namespace gps {
 
 	    Buffers getBuffers();
 
-	    void Draw(const gps::Shader& shader);
+	    void Draw(const gps::Shader& shader, const Frustum* frustum, CullingStats& stats);
 	    void DrawInstanced(const gps::Shader& shader, GLsizei count = -1);
 	    void SetupInstances(const std::vector<glm::mat4>& transforms);
 	    void SetInstanceBuffer(GLuint vbo);
 
     private:
         /*  Render data  */
+        Bounds bounds;
+        struct Chunk {
+            Bounds bounds;
+            GLsizei first, count;
+        };
+        std::vector<Chunk> chunks;
+        std::vector<GLsizei> counts;
+        std::vector<const void*> offsets;
         Buffers buffers;
         GLsizei instanceCount = 0;
 

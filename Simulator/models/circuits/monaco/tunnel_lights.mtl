@@ -1,0 +1,4 @@
+newmtl surface
+Kd 1 1 1
+map_Kd riviera.png
+map_Ks matte.png

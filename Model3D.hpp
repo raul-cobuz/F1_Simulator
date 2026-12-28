@@ -19,7 +19,7 @@ namespace gps {
 
 		void LoadModel(std::string fileName, std::string basePath = "");
 
-		void Draw(const gps::Shader& shaderProgram);
+		void Draw(const gps::Shader& shaderProgram, const Frustum* frustum, CullingStats& stats);
 
 		void DrawInstanced(const gps::Shader& shaderProgram, GLsizei count = -1);
 

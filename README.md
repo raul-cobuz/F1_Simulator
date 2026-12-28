@@ -37,8 +37,8 @@ Alege pilotul (grila completă F1 2026: 20 de piloți / 10 echipe), distanța cu
   - **Sistem Pit Stop**: fiecare monopost are un garaj numerotat în ordinea intrării pe linia boxelor și patru mecanici proprii. Oprirea în boxa proprie (`< 7.5 m/s` sau `E`/`G`) activează ridicarea pe cricuri, animația celor 4 mecanici, montarea unui set nou de pneuri și resetarea uzurii. Pe uscat, **Soft** oferă cel mai bun ritm, **Medium** echilibrează ritmul și durata de viață, iar **Hard** rezistă cel mai mult. **Inter** oferă cea mai bună aderență între 10% și 60% umezeală, iar **Wet** peste 60%.
 - **Grafică și efecte în timp real**:
   - Iluminare **Blinn-Phong** cu **Forward+ tiled lighting** (127 lumini punctiforme), lumină direcțională (lună/soare) cu **Shadow Mapping PCF 3×3**, și far spot.
-  - Pipeline **HDR** cu **Bloom** (ping-pong Gaussian blur), tone mapping **ACES Filmic**, **SSR** pe asfalt umed, **TAA**, **Volumetric Light Shafts**, **Motion Blur**, **Parallax Mapping**, ciclu zi–noapte, ploaie cu vânt și spray de la roți.
-  - Selecția pinilor din câmpul vizual pe CPU și desenare instanțiată cu `glDrawElementsInstanced`.
+  - Pipeline **HDR** cu **Bloom** (ping-pong Gaussian blur), tone mapping **ACES Filmic**, **SSR** pe asfalt umed, **TAA**, **ceață volumetrică** cu 64 de straturi, dispersie a luminii și densitate variabilă, **Motion Blur**, **Parallax Mapping**, ciclu zi–noapte, ploaie cu vânt și spray de la roți.
+  - **Frustum culling** pentru mașini, decor, sectoare de pistă și pini, calculat separat pentru camera principală, reflexii și umbre. În panoul `H`, opțiunea **Frustum culling** permite compararea numărului de triunghiuri trimise la randare. Pinii sunt numărați separat și desenați cu `glDrawElementsInstanced`.
   - Interfață de control în timp real cu **Dear ImGui** (`H`).
 
 ## Dependențe (Linux)
@@ -93,7 +93,7 @@ Folosește **Space** pentru pauză, **← / →** pentru a sări câte două sec
 | **Driving assists** (ImGui) | ABS, Traction Control (**Off / Medium / Full**) și Dynamic Racing Line în Drive Mode |
 | `1` `2` `3` `4` | Mod randare: `Solid`, `Wireframe`, `Point`, `Flat/Smooth shading` |
 | `K` / `L` | Comută reflectoarele (`Floodlights`) / farul spot al mașinii |
-| `F` / `-` / `=` | Comută ceața / ajustează densitatea ceții |
+| `F` / `-` / `=` | Comută ceața volumetrică / ajustează densitatea. În panoul `H`, `Height falloff` controlează scăderea densității cu altitudinea, iar `Fog variation` reglează neuniformitatea ceții. |
 | `O` / `[` / `]` | Comută Bloom / ajustează expunerea (`Exposure`) |
 | `T` | Schimbă ora cerului (noapte, răsărit, zi, apus) |
 | `Z` / `X` | Scalează monopostul focalizat (`0.5x – 2.0x`) |

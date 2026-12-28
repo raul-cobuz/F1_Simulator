@@ -763,11 +763,17 @@ void renderUI() {
     ImGui::Checkbox("Moon (directional)", &moonEnabled);
     ImGui::Checkbox("Floodlights (point)", &floodlightsEnabled);
     ImGui::Checkbox("Track lights (120)", &trackLightsEnabled);
+    ImGui::Checkbox("Frustum culling", &frustumCullingEnabled);
+    ImGui::Text("Mesh triangles (main view): %u / %u", mainViewStats.submittedTriangles, mainViewStats.totalTriangles);
     ImGui::Text("Pines drawn: %d / %d", visiblePineCount, (int)pineInstances.size());
     ImGui::Checkbox("Car spotlight", &spotlightsEnabled);
     ImGui::Text("Rain %.0f%% | Track water %.0f%%", weather.rain * 100, trackWetness * 100);
-    ImGui::Checkbox("Fog", &fogEnabled);
+    ImGui::Checkbox("Volumetric fog", &fogEnabled);
     ImGui::SliderFloat("Fog density", &fogDensity, 0.0f, 0.01f, "%.4f");
+    ImGui::SliderFloat("Height falloff", &fogFalloff, 0.0f, 0.15f, "%.3f");
+    ImGui::SliderFloat("Fog variation", &fogVariation, 0.0f, 1.0f, "%.2f");
+    ImGui::Checkbox("Light shafts", &lightShaftsEnabled);
+    ImGui::SliderFloat("Shaft strength", &lightShaftStrength, 0.0f, 3.0f, "%.2f");
     ImGui::SliderFloat("Exposure", &exposure, 0.2f, 4.0f, "%.2f");
     ImGui::Checkbox("Bloom", &bloomEnabled);
     ImGui::SliderFloat("Bloom strength", &bloomStrength, 0.0f, 3.0f, "%.2f");
@@ -777,11 +783,18 @@ void renderUI() {
 
     ImGui::TextUnformatted("Post FX");
     ImGui::Checkbox("SSR", &ssrEnabled);
+    ImGui::Checkbox("Planar reflections (wet track)", &planarReflectionsEnabled);
+    ImGui::SliderFloat("Reflection strength", &planarReflectionStrength, 0.0f, 1.0f, "%.2f");
+    ImGui::Checkbox("Ambient occlusion (SSAO)", &ssaoEnabled);
+    ImGui::SliderFloat("AO strength", &ssaoStrength, 0.0f, 2.0f, "%.2f");
     ImGui::Checkbox("TAA", &taaEnabled);
     ImGui::SliderFloat("Motion blur", &motionBlurStrength, 0.0f, 1.0f, "%.2f");
-    ImGui::Checkbox("Light shafts", &lightShaftsEnabled);
-    ImGui::SliderFloat("Shaft strength", &lightShaftStrength, 0.0f, 3.0f, "%.2f");
     ImGui::Checkbox("Parallax", &parallaxEnabled);
+    ImGui::Checkbox("Normal mapping", &normalMappingEnabled);
+    ImGui::Checkbox("Roughness mapping", &roughnessMappingEnabled);
+    ImGui::Checkbox("Clear coat", &clearCoatEnabled);
+    ImGui::SliderFloat("Coat strength", &clearCoatStrength, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Coat roughness", &clearCoatRoughness, 0.12f, 0.5f, "%.2f");
     ImGui::Separator();
 
     ImGui::TextUnformatted("Driving & Pit Stop");

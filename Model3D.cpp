@@ -47,10 +47,10 @@ namespace gps {
 	}
 
 	// Draw each mesh from the model
-	void Model3D::Draw(const gps::Shader& shaderProgram) {
+	void Model3D::Draw(const gps::Shader& shaderProgram, const Frustum* frustum, CullingStats& stats) {
 
 		for (int i = 0; i < meshes.size(); i++)
-			meshes[i].Draw(shaderProgram);
+			meshes[i].Draw(shaderProgram, frustum, stats);
 	}
 
 	// Draw each mesh once per instance using the instance buffers

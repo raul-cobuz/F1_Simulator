@@ -1,4 +1,5 @@
 #include "Mesh.hpp"
+#include <algorithm>
 namespace gps {
 
 	namespace {
@@ -25,6 +26,21 @@ namespace gps {
 		this->indices = indices;
 		this->textures = textures;
 
+		for (const auto& v : vertices) bounds.include(v.Position);
+		// Adjacent triangles in the generated circuits usually share a location.
+		// Keep the original primitive order and reuse the existing index buffer.
+		constexpr GLsizei chunkSize = 3 * 128;
+		const GLsizei size = static_cast<GLsizei>(indices.size());
+		if (size > chunkSize && glm::any(glm::greaterThan(bounds.high - bounds.low, glm::vec3(32.f)))) {
+			for (GLsizei first = 0; first < size; first += chunkSize) {
+				Chunk chunk{{}, first, std::min(chunkSize, size - first)};
+				for (GLsizei i = first; i < first + chunk.count; ++i)
+					chunk.bounds.include(vertices[indices[i]].Position);
+				chunks.push_back(chunk);
+			}
+			counts.reserve(chunks.size());
+			offsets.reserve(chunks.size());
+		}
 		this->setupMesh();
 	}
 
@@ -33,7 +49,28 @@ namespace gps {
 	}
 
 	/* Mesh drawing function - also applies associated textures */
-	void Mesh::Draw(const gps::Shader& shader) {
+	void Mesh::Draw(const gps::Shader& shader, const Frustum* frustum, CullingStats& stats) {
+        stats.totalTriangles += indices.size() / 3;
+        if (frustum && !frustum->intersects(bounds)) return;
+        counts.clear();
+        offsets.clear();
+        if (frustum && !chunks.empty()) {
+            GLsizei end = -1;
+            for (const auto& chunk : chunks) {
+                if (!frustum->intersects(chunk.bounds)) continue;
+                stats.submittedTriangles += chunk.count / 3;
+                if (chunk.first == end) {
+                    counts.back() += chunk.count;
+                } else {
+                    counts.push_back(chunk.count);
+                    offsets.push_back(reinterpret_cast<const void*>(sizeof(GLuint) * chunk.first));
+                }
+                end = chunk.first + chunk.count;
+            }
+            if (counts.empty()) return;
+        } else {
+            stats.submittedTriangles += indices.size() / 3;
+        }
 		drawInternal(shader, -1);
 	}
 
@@ -125,6 +162,9 @@ namespace gps {
 		glBindVertexArray(this->buffers.VAO);
 		if (count >= 0) {
 			glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)this->indices.size(), GL_UNSIGNED_INT, 0, count);
+		} else if (!counts.empty()) {
+            glMultiDrawElements(GL_TRIANGLES, counts.data(), GL_UNSIGNED_INT, offsets.data(),
+                                static_cast<GLsizei>(counts.size()));
 		} else {
 			glDrawElements(GL_TRIANGLES, (GLsizei)this->indices.size(), GL_UNSIGNED_INT, 0);
 		}
