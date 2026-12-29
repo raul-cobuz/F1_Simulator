@@ -47,10 +47,13 @@ namespace gps {
 	}
 
 	// Draw each mesh from the model
-	void Model3D::Draw(const gps::Shader& shaderProgram, const Frustum* frustum, CullingStats& stats) {
+	void Model3D::Draw(const gps::Shader& shaderProgram, const Frustum* frustum, CullingStats& stats,
+                       const Model3D* materialSource) {
 
-		for (int i = 0; i < meshes.size(); i++)
-			meshes[i].Draw(shaderProgram, frustum, stats);
+        // The shared distant chassis keeps the selected driver's original textures.
+        const auto& materials = materialSource ? materialSource->meshes : meshes;
+        for (size_t i = 0; i < meshes.size(); ++i)
+            meshes[i].Draw(shaderProgram, frustum, stats, materials.at(i).textures);
 	}
 
 	// Draw each mesh once per instance using the instance buffers
@@ -202,7 +205,8 @@ namespace gps {
 				}
 			}
 
-			meshes.push_back(gps::Mesh(vertices, indices, textures));
+			for (const auto& vertex : vertices) bounds.include(vertex.Position);
+			meshes.emplace_back(std::move(vertices), std::move(indices), std::move(textures));
 		}
 	}
 

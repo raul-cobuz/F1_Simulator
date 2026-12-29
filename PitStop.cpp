@@ -1,3 +1,4 @@
+#include "Performance.hpp"
 #include "Game.hpp"
 
 void selectPitTyres(int compound) {
@@ -737,7 +738,7 @@ void setFastForwardToPit(bool enabled) {
 }
 
 glm::vec3 currentPitSignalColor(int station) {
-    float t = (float)glfwGetTime();
+    float t = Performance::animationTime();
     bool anyServicing = false;
     bool anyRelease = false;
     bool anyApproaching = false;
@@ -766,7 +767,7 @@ void computePitMechanicTransforms(int station, std::array<glm::mat4, 4>& outTran
         return !car.retired && car.pitStation == station && car.pitStopActive;
     });
     const bool active = servicing != displayCars.end();
-    float t = (float)glfwGetTime();
+    float t = Performance::animationTime();
     float p = active
         ? glm::clamp(servicing->pitStopTimer / servicing->pitServiceDuration, 0.0f, 1.0f)
         : 0.0f;

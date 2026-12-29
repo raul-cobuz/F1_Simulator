@@ -1,7 +1,10 @@
 #version 410 core
 
-// RGB stores incident light scattered toward the camera. A stores extinction per metre.
-out vec4 medium;
+// One fragment per low-resolution ray. Each draw writes eight consecutive
+// slice endpoints, carrying the last endpoint into the next draw.
+layout(location = 0) out vec4 integrated[8];
+uniform sampler2DArray previous;
+uniform int row;
 uniform ivec2 grid;
 uniform mat4 invViewProjection;
 uniform mat4 lightSpaceMatrix;
@@ -76,14 +79,7 @@ vec3 localLights(vec3 p, vec3 ray, vec2 uv) {
     return sum;
 }
 
-void main() {
-    // Match the eight slices per doubling of distance in fog_resolve.frag.
-    ivec2 cell = ivec2(gl_FragCoord.xy);
-    ivec2 block = cell / grid;
-    int layer = block.y * 8 + block.x;
-    vec2 uv = (vec2(cell % grid) + 0.5) / vec2(grid);
-    vec4 world = invViewProjection * vec4(uv * 2.0 - 1.0, 0.0, 1.0);
-    vec3 ray = normalize(world.xyz / world.w - cameraPos);
+vec4 lightMedium(vec3 ray, vec2 uv, int layer) {
     float distanceAlongRay = 4.0 * (exp2((float(layer) + 0.5) / 8.0) - 1.0);
     vec3 p = cameraPos + ray * distanceAlongRay;
 
@@ -97,5 +93,26 @@ void main() {
         vec3 directional = dirLightColor * visibility(p) * phase(dot(ray, -dirLightDirection), 0.52);
         illumination += shaftStrength * (directional + localLights(p, ray, uv));
     }
-    medium = vec4(illumination, extinction);
+    return vec4(illumination, extinction);
+}
+
+void main() {
+    vec2 uv = gl_FragCoord.xy / vec2(grid);
+    vec4 world = invViewProjection * vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+    vec3 ray = normalize(world.xyz / world.w - cameraPos);
+    ivec2 cell = ivec2(gl_FragCoord.xy);
+    vec4 sum = vec4(0.0, 0.0, 0.0, 1.0);
+    if (row > 0)
+        sum = texelFetch(previous, ivec3(cell, ((row - 1) / 2) * 8 + 7), 0);
+
+    float nearEdge = 4.0 * (exp2(float(row)) - 1.0);
+    for (int i = 0; i < 8; ++i) {
+        float farEdge = 4.0 * (exp2(float(row) + float(i + 1) / 8.0) - 1.0);
+        vec4 medium = lightMedium(ray, uv, row * 8 + i);
+        float through = exp(-medium.a * (farEdge - nearEdge));
+        sum.rgb += sum.a * (1.0 - through) * medium.rgb;
+        sum.a *= through;
+        integrated[i] = sum;
+        nearEdge = farEdge;
+    }
 }

@@ -9,6 +9,18 @@ struct Bounds {
     glm::vec3 low{std::numeric_limits<float>::max()};
     glm::vec3 high{std::numeric_limits<float>::lowest()};
 
+    // Transform an affine box conservatively, including rotations and negative scales.
+    void include(const Bounds& local, const glm::mat4& transform) {
+        if (glm::any(glm::greaterThan(local.low, local.high))) return;
+        const glm::vec3 center(transform * glm::vec4((local.low + local.high) * 0.5f, 1.f));
+        const glm::vec3 half = (local.high - local.low) * 0.5f;
+        const glm::vec3 radius = glm::abs(glm::vec3(transform[0])) * half.x
+                               + glm::abs(glm::vec3(transform[1])) * half.y
+                               + glm::abs(glm::vec3(transform[2])) * half.z;
+        include(center - radius);
+        include(center + radius);
+    }
+
     void include(const glm::vec3& point) {
         low = glm::min(low, point);
         high = glm::max(high, point);
@@ -39,6 +51,8 @@ struct Frustum {
 };
 
 struct CullingStats {
+    unsigned models = 0;
+    unsigned occlusionTests = 0;
     unsigned totalTriangles = 0;
     unsigned submittedTriangles = 0;
 };

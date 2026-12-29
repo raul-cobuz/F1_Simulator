@@ -46,12 +46,14 @@ add_library(game_core STATIC
     Camera.cpp
     CarPhysics.cpp
     GameState.cpp
+    Graphics.cpp
     Mesh.cpp
     Model3D.cpp
     PitStop.cpp
     RaceControl.cpp
     Race.cpp
     RaceAudio.cpp
+    Performance.cpp
     Rendering.cpp
     Replay.cpp
     Session.cpp

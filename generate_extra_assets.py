@@ -689,7 +689,7 @@ def add_spectator(verts, faces, uvs, x, y_step, z, rot_y, col_idx, pose, scale_h
     place_part(0.0, head_y + 0.21 * scale_h, 0.02, 0.23, 0.25, 0.17, 0.19, 0.10 * scale_h, 0.89, 0.99)
 
 
-def build_crowd():
+def build_crowd(low_detail=False):
     """Realistic low/mid-poly spectators ordered along the 6 grandstand tiers, oriented toward the track (+Z)."""
     verts, faces, uvs = [], [], []
     rng = random.Random(2025)
@@ -732,9 +732,22 @@ def build_crowd():
                 else:
                     pose = "cheering_both"
 
-                add_spectator(verts, faces, uvs, px, y_level, pz, rot_y, col_idx, pose, scale_h, rng)
+                if low_detail:
+                    # Keep the seat layout, shirt colours and pose heights identical.
+                    if pose == "cheering_one":
+                        rng.random()  # same arm selection as add_spectator
+                    u = (col_idx + 0.08) / 8
+                    h = (1.04 if pose == "seated" else 1.20) * scale_h
+                    add_tapered_prism(verts, faces, uvs, px, y_level, pz,
+                                      .32, .22, .52, .26, h, rot_y, (u, u + .105, .02, .71))
+                    add_tapered_prism(verts, faces, uvs, px, y_level + h, pz,
+                                      .20, .20, .20, .20, .31 * scale_h, rot_y, (u, u + .105, .73, .99))
+                else:
+                    add_spectator(verts, faces, uvs, px, y_level, pz, rot_y, col_idx, pose, scale_h, rng)
                 x += rng.uniform(1.18, 1.42)
 
+    if low_detail:
+        return write_obj("crowd_lod", verts, faces, "crowd", uvs=uvs)
     ob = write_obj("crowd", verts, faces, "crowd", uvs=uvs)
     write_mtl("crowd", "crowd")
     return ob, bbox_from_verts(verts)

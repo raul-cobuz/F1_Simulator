@@ -33,4 +33,9 @@ $(OBJ_DIR)/RaceAudio.o: RaceAudio.hpp third_party/miniaudio.h
 $(addprefix $(OBJ_DIR)/,RaceControl.o Session.o Race.o PitStop.o CarPhysics.o UI.o Rendering.o): RaceControl.hpp
 
 # Car and radio state are shared across the application translation units.
-$(patsubst %.cpp,$(OBJ_DIR)/%.o,$(APP_SRCS)): GameTypes.hpp TeamRadio.hpp Replay.hpp Mesh.hpp Model3D.hpp Frustum.hpp
+$(patsubst %.cpp,$(OBJ_DIR)/%.o,$(APP_SRCS)): GameTypes.hpp TeamRadio.hpp Replay.hpp Mesh.hpp Model3D.hpp Frustum.hpp LevelOfDetail.hpp GameState.hpp
+
+$(OBJ_DIR)/Mesh.o: MeshPacking.hpp
+
+$(addprefix $(OBJ_DIR)/,main.o App.o Rendering.o PitStop.o Mesh.o UI.o Performance.o): Performance.hpp
+$(addprefix $(OBJ_DIR)/,Graphics.o main.o Rendering.o UI.o Performance.o): Graphics.hpp

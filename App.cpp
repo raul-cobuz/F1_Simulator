@@ -1,3 +1,4 @@
+#include "Performance.hpp"
 #include "Game.hpp"
 
 #include "imgui.h"
@@ -22,8 +23,6 @@ GLenum glCheckError_(const char *file, int line) {
 
 void updateProjection(int width, int height) {
     projection = glm::perspective(glm::radians(60.0f), (float)width / (float)height, 0.1f, 2000.0f);
-    sceneShader.useShaderProgram();
-    glUniformMatrix4fv(projectionLoc, 1, GL_FALSE, glm::value_ptr(projection));
 }
 
 void windowResizeCallback(GLFWwindow* window, int width, int height) {
@@ -73,6 +72,10 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
     }
 
     if (action != GLFW_PRESS) return;
+    if (key == GLFW_KEY_F6) {
+        Performance::overlay = !Performance::overlay;
+        return;
+    }
 
     if (Replay::active()) {
         switch (key) {
@@ -623,7 +626,9 @@ void updateRaceAudio(float dt) {
 
 void cleanup() {
     RaceAudio::stop();
+    Performance::shutdown();
     shutdownImGui();
+    destroyOcclusionResources();
     destroyPostProcessFBOs();
     sceneAssets.clear();
     for (auto& asset : carBodies) asset.reset();
@@ -633,7 +638,11 @@ void cleanup() {
     for (auto& asset : carWheels) asset.reset();
     paceCarAsset.reset();
     crowdAsset.reset();
-    pineTreeAsset.reset();
+    for (auto& tree : pineTrees) tree.reset();
+    reducedCrowd.reset();
+    reducedBody.reset();
+    mediumWheel.reset();
+    lowWheel.reset();
     pitBoxAsset.reset();
     pitMechanicAsset.reset();
     if (detailNormalMap) { glDeleteTextures(1, &detailNormalMap); detailNormalMap = 0; }

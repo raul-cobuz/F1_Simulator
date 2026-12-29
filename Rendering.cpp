@@ -1,4 +1,7 @@
+#include "Graphics.hpp"
+#include "Performance.hpp"
 #include "Game.hpp"
+#include "LevelOfDetail.hpp"
 #include <glm/gtc/noise.hpp>
 
 namespace {
@@ -43,6 +46,7 @@ struct LightingBuffer {
 };
 constexpr int lightCapacity = MAX_POINT_LIGHTS + TRACK_LIGHT_COUNT + TEAM_COUNT + 1;
 constexpr int firstLightTextureUnit = 9; // Scene materials use 0–7 and the shadow map uses 8.
+constexpr int reflectionUnit = 13; // Forward+ buffers occupy 9 through 12.
 std::array<LightingBuffer, 4> lightBuffers{{
     {0, 0, GL_RGBA32F, "lightPositions", lightCapacity * sizeof(glm::vec4)},
     {0, 0, GL_RGBA32F, "lightColors", lightCapacity * sizeof(glm::vec4)},
@@ -50,9 +54,76 @@ std::array<LightingBuffer, 4> lightBuffers{{
     {0, 0, GL_R32I, "tileIndices", LIGHT_TILE_X * LIGHT_TILE_Y * MAX_TILE_LIGHTS * sizeof(int)}
 }};
 
-GLint normalDetailLoc = -1;
-GLint roughnessSurfaceLoc = -1;
-GLint clearCoatLoc = -1;
+// Only transitioning geometry needs discard. Keep early depth rejection
+// available to ordinary opaque draws, including the entire reflection pass.
+gps::Shader fadeShader;
+struct SceneUniforms {
+    gps::Shader* shader = nullptr;
+    GLint lodFadeLoc = -1;
+    GLint reflectionStrengthLoc = -1;
+    GLint roughnessSurfaceLoc = -1;
+    GLint clearCoatLoc = -1;
+    GLint normalDetailLoc = -1;
+    GLint modelLoc = -1;
+    GLint prevModelLoc = -1;
+    GLint viewLoc = -1;
+    GLint projectionLoc = -1;
+    GLint currUnjitteredVPLoc = -1;
+    GLint prevUnjitteredVPLoc = -1;
+    GLint normalMatrixLoc = -1;
+    GLint viewPosLoc = -1;
+    GLint flatShadingLoc = -1;
+    GLint accentColorLoc = -1;
+    GLint accentMixLoc = -1;
+    GLint emissiveColorLoc = -1;
+    GLint lightSpaceMatrixLoc = -1;
+    GLint fogColorLoc = -1;
+    GLint wetnessLoc = -1;
+    GLint objectAlphaLoc = -1;
+    GLint sceneUseInstancingLoc = -1;
+    GLint parallaxStrengthLoc = -1;
+    GLint sceneTileGridLoc = -1;
+    GLint sceneTilePixelSizeLoc = -1;
+
+    void init(gps::Shader& program) {
+        shader = &program;
+        program.useShaderProgram();
+        lodFadeLoc = program.getUniformLocation("lodFade");
+        reflectionStrengthLoc = program.getUniformLocation("reflectionStrength");
+        roughnessSurfaceLoc = program.getUniformLocation("roughnessSurface");
+        clearCoatLoc = program.getUniformLocation("clearCoat");
+        normalDetailLoc = program.getUniformLocation("normalDetail");
+        modelLoc = program.getUniformLocation("model");
+        prevModelLoc = program.getUniformLocation("prevModel");
+        viewLoc = program.getUniformLocation("view");
+        projectionLoc = program.getUniformLocation("projection");
+        currUnjitteredVPLoc = program.getUniformLocation("currUnjitteredVP");
+        prevUnjitteredVPLoc = program.getUniformLocation("prevUnjitteredVP");
+        normalMatrixLoc = program.getUniformLocation("normalMatrix");
+        viewPosLoc = program.getUniformLocation("viewPos");
+        flatShadingLoc = program.getUniformLocation("flatShading");
+        accentColorLoc = program.getUniformLocation("accentColor");
+        accentMixLoc = program.getUniformLocation("accentMix");
+        emissiveColorLoc = program.getUniformLocation("emissiveColor");
+        lightSpaceMatrixLoc = program.getUniformLocation("lightSpaceMatrix");
+        fogColorLoc = program.getUniformLocation("fogColor");
+        wetnessLoc = program.getUniformLocation("wetness");
+        objectAlphaLoc = program.getUniformLocation("objectAlpha");
+        sceneUseInstancingLoc = program.getUniformLocation("useInstancing");
+        parallaxStrengthLoc = program.getUniformLocation("parallaxStrength");
+        sceneTileGridLoc = program.getUniformLocation("tileGrid");
+        sceneTilePixelSizeLoc = program.getUniformLocation("tilePixelSize");
+        glUniform1i(program.getUniformLocation("reflectionTexture"), reflectionUnit);
+        glUniform1i(program.getUniformLocation("roughnessMap"), 4);
+        glUniform1i(program.getUniformLocation("detailNormalMap"), 5);
+        glUniform1i(program.getUniformLocation("shadowMap"), 8);
+        for (size_t i = 0; i < lightBuffers.size(); ++i)
+            glUniform1i(program.getUniformLocation(lightBuffers[i].uniform), firstLightTextureUnit + i);
+        glUniform1f(objectAlphaLoc, 1.f);
+    }
+};
+SceneUniforms regular, fading;
+
 enum class Surface { Plain = 0, Asphalt = 1, Paint = 2 };
 
 void initRoughnessMap() {
@@ -108,13 +179,68 @@ void initDetailNormalMap() {
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
-GLuint pineVisibleVBO = 0;
-std::vector<glm::mat4> visiblePines;
+using PineBatches = std::array<std::vector<glm::mat4>, 3>;
+PineBatches visiblePines, fadingPines;
+std::vector<gps::DetailTransition> pineLevels, crowdLevels;
+std::array<gps::DetailTransition, CAR_COUNT> carLevels{};
+
+gps::Model3D& wheelModel(int level, int wheel) {
+    if (level == 2) return lowWheel->model;
+    if (level == 1) return mediumWheel->model;
+    return carWheels[wheel]->model;
+}
+
+gps::Model3D& crowdModel(int level) {
+    return level ? reducedCrowd->model : crowdAsset->model;
+}
+
+// Decide once per frame so shadows and reflections match the camera silhouettes.
+void updateDetailLevels(const glm::mat4& projectionMatrix, float dt) {
+    static int lastCircuit = -1;
+    static glm::vec3 previousEye{};
+    static bool wasEnabled = false;
+    const glm::vec3 eye = myCamera.getPosition();
+    const bool snap = !lodEnabled || !smoothLod || !wasEnabled || taaFirstFrame ||
+                      lastCircuit != selectedCircuit || glm::distance(previousEye, eye) > 25.f ||
+                      polygonMode != GL_FILL;
+    wasEnabled = lodEnabled;
+    previousEye = eye;
+    lastCircuit = selectedCircuit;
+    const float focal = 0.5f * Graphics::height * projectionMatrix[1][1];
+    auto distanceSquared = [&](glm::vec3 point) {
+        const glm::vec3 delta = point - eye;
+        return glm::dot(delta, delta);
+    };
+    auto select = [&](gps::DetailTransition& level, const glm::vec3& point,
+                      float diameter, float full, float medium) {
+        const int next = lodEnabled ? gps::detailLevel(distanceSquared(point), diameter, focal,
+                                                       full, medium, level.target) : 0;
+        level.update(next, dt, snap);
+    };
+    for (int c = 0; c < CAR_COUNT; ++c)
+        select(carLevels[c], glm::vec3(Replay::sceneCars()[c].renderPose[3]), .72f, 14.f, 5.f);
+    if (circuitCatalog()[selectedCircuit].pineForest) {
+        for (size_t i = 0; i < pineInstances.size(); ++i) {
+            glm::vec3 center(pineInstances[i][3]);
+            center.y += 5.f;
+            select(pineLevels[i], center, 3.1f, 22.f, 9.f);
+        }
+    }
+    // A stand spans up to 155 m. Use its closest point to protect the near end.
+    crowdLevels.resize(1 + cornerCrowds.size());
+    const auto& bounds = crowdAsset->model.localBounds();
+    for (size_t i = 0; i < crowdLevels.size(); ++i) {
+        const glm::mat4& pose = i ? cornerCrowds[i-1] : crowdAsset->transform;
+        const glm::vec3 localEye(glm::inverse(pose) * glm::vec4(eye, 1));
+        const glm::vec3 nearest(pose * glm::vec4(glm::clamp(localEye, bounds.low, bounds.high), 1));
+        const float height = 1.55f * glm::length(glm::vec3(pose[1]));
+        select(crowdLevels[i], nearest, height, 13.f, 0.f);
+    }
+}
 }
 
 void initLighting() {
     initTrackLights();
-    sceneShader.useShaderProgram();
     for (size_t i = 0; i < lightBuffers.size(); ++i) {
         auto& light = lightBuffers[i];
         glGenBuffers(1, &light.buffer);
@@ -125,7 +251,6 @@ void initLighting() {
         glActiveTexture(GL_TEXTURE0 + unit);
         glBindTexture(GL_TEXTURE_BUFFER, light.texture);
         glTexBuffer(GL_TEXTURE_BUFFER, light.format, light.buffer);
-        glUniform1i(glGetUniformLocation(sceneShader.shaderProgram, light.uniform), unit);
     }
     glBindBuffer(GL_TEXTURE_BUFFER, 0);
     glActiveTexture(GL_TEXTURE0);
@@ -159,8 +284,8 @@ void updateLighting(const glm::mat4& viewMatrix) {
 
     std::fill(tileCounts.begin(), tileCounts.end(), 0);
 
-    const float tileW = (float)fbWidth / LIGHT_TILE_X;
-    const float tileH = (float)fbHeight / LIGHT_TILE_Y;
+    const float tileW = (float)Graphics::width / LIGHT_TILE_X;
+    const float tileH = (float)Graphics::height / LIGHT_TILE_Y;
     for (int li = 0; li < (int)lightPosRadius.size(); ++li) {
         glm::vec3 viewPos = glm::vec3(viewMatrix * glm::vec4(glm::vec3(lightPosRadius[li]), 1.0f));
         float depth = -viewPos.z;
@@ -171,8 +296,8 @@ void updateLighting(const glm::mat4& viewMatrix) {
         if (depth - radius > 0.1f) {
             glm::vec4 clip = renderProjection * glm::vec4(viewPos, 1.0f);
             glm::vec2 ndc = glm::vec2(clip) / clip.w;
-            glm::vec2 px = (ndc * 0.5f + 0.5f) * glm::vec2((float)fbWidth, (float)fbHeight);
-            float rpx = radius * renderProjection[1][1] / depth * (fbHeight * 0.5f);
+            glm::vec2 px = (ndc * 0.5f + 0.5f) * glm::vec2((float)Graphics::width, (float)Graphics::height);
+            float rpx = radius * renderProjection[1][1] / depth * (Graphics::height * 0.5f);
             x0 = std::max(0, (int)std::floor((px.x - rpx) / tileW));
             x1 = std::min(LIGHT_TILE_X - 1, (int)std::floor((px.x + rpx) / tileW));
             y0 = std::max(0, (int)std::floor((px.y - rpx) / tileH));
@@ -201,28 +326,49 @@ void updateLighting(const glm::mat4& viewMatrix) {
 }
 
 void initPineCulling() {
-    if (!pineTreeAsset || pineInstances.empty()) return;
-    visiblePines.reserve(pineInstances.size());
-    // Each pass streams its own visible subset into the mesh-owned buffer.
-    pineVisibleVBO = pineTreeAsset->model.GetInstanceBuffer();
+    pineLevels.resize(pineInstances.size());
+    for (auto& tree : pineTrees) tree->model.SetupInstances({});
 }
 
-void cullPines(const glm::mat4& vp) {
+static void cullPines(const glm::mat4& vp, bool shadows) {
     visiblePineCount = 0;
-    if (!circuitCatalog()[selectedCircuit].pineForest || !pineVisibleVBO) return;
+    pineLodCounts.fill(0);
+    if (!circuitCatalog()[selectedCircuit].pineForest) return;
 
-    const gps::Frustum frustum(vp * pineTreeAsset->transform);
-    visiblePines.clear();
-    for (const glm::mat4& transform : pineInstances) {
-        // Pine instances are translations of the same 9.6 m tree.
+    const gps::Frustum frustum(vp * pineTrees[0]->transform);
+    for (auto& batch : fadingPines) batch.clear();
+    for (auto& batch : visiblePines) batch.clear();
+    for (size_t i = 0; i < pineInstances.size(); ++i) {
+        const auto& transform = pineInstances[i];
         const glm::vec3 base(transform[3]);
         const gps::Bounds box{base + glm::vec3(-1.55f, 0.f, -1.55f),
                               base + glm::vec3( 1.55f, 9.6f, 1.55f)};
-        if (!frustumCullingEnabled || frustum.intersects(box)) visiblePines.push_back(transform);
+        if (frustumCullingEnabled && !frustum.intersects(box)) continue;
+        const auto& lod = pineLevels[i];
+        ++visiblePineCount;
+        ++pineLodCounts[lod.dominant()];
+        if (!shadows && lod.fading()) {
+            // Pine transforms are affine. Carry the signed dither threshold in
+            // the unused bottom row and restore it in the scene vertex shader.
+            fadingPines[lod.from].push_back(transform);
+            fadingPines[lod.from].back()[0][3] = -lod.targetMask();
+            fadingPines[lod.target].push_back(transform);
+            fadingPines[lod.target].back()[0][3] = lod.targetMask();
+        } else {
+            visiblePines[lod.dominant()].push_back(transform);
+        }
     }
-    visiblePineCount = static_cast<GLsizei>(visiblePines.size());
-    glBindBuffer(GL_ARRAY_BUFFER, pineVisibleVBO);
-    glBufferData(GL_ARRAY_BUFFER, visiblePines.size() * sizeof(glm::mat4), visiblePines.data(), GL_STREAM_DRAW);
+}
+
+static void drawPines(const gps::Shader& shader, const PineBatches& batches) {
+    for (size_t level = 0; level < batches.size(); ++level) {
+        const auto& batch = batches[level];
+        if (batch.empty()) continue;
+        auto& model = pineTrees[level]->model;
+        glBindBuffer(GL_ARRAY_BUFFER, model.GetInstanceBuffer());
+        glBufferData(GL_ARRAY_BUFFER, batch.size() * sizeof(glm::mat4), batch.data(), GL_STREAM_DRAW);
+        model.DrawInstanced(shader, static_cast<GLsizei>(batch.size()));
+    }
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
@@ -299,12 +445,16 @@ bool checkFramebufferComplete(const char* label) {
     return false;
 }
 
+static int allocatedShadowSize = 0;
+static int allocatedQuality = -1;
+
 void initShadowResources() {
-    glGenFramebuffers(1, &shadowFBO);
-    glGenTextures(1, &shadowMap);
+    if (!shadowFBO) glGenFramebuffers(1, &shadowFBO);
+    if (!shadowMap) glGenTextures(1, &shadowMap);
+    allocatedShadowSize = Graphics::preset().shadowSize;
 
     glBindTexture(GL_TEXTURE_2D, shadowMap);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, SHADOW_SIZE, SHADOW_SIZE, 0,
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, allocatedShadowSize, allocatedShadowSize, 0,
                  GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -408,7 +558,7 @@ void updateRainParticles(float dt) {
             sprayAccumulator[c] = 0.0f;
             continue;
         }
-        sprayAccumulator[c] += dt * (speed - 8.0f) * 1.5f * sceneWetness();
+        sprayAccumulator[c] += dt * (speed - 8.0f) * 1.5f * sceneWetness() * (Graphics::preset().rainPercent / 100.f);
         int guard = 0;
         while (sprayAccumulator[c] >= 1.0f && guard++ < 8) {
             sprayAccumulator[c] -= 1.0f;
@@ -461,16 +611,20 @@ void initSkybox() {
 
 void drawFullscreenQuad() {
     glBindVertexArray(quadVAO);
+    Performance::draw();
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glBindVertexArray(0);
 }
 
 namespace {
 gps::Shader ssaoShader, aoResolveShader, fogResolveShader;
+gps::Shader occlusionShader;
+using QuerySet = std::array<GLuint, CAR_COUNT + TEAM_COUNT>;
+QuerySet occlusionQueries[2]{}; // main and planar views
+GLuint occlusionVAO = 0;
+GLuint fogRows[2] = {}, fogRowFBO[8] = {};
 GLuint fogResolveFBO = 0, fogNoise = 0;
 GLuint reflectionFBO = 0, reflectionTex = 0, reflectionDepth = 0;
-GLint reflectionStrengthLoc = -1;
-constexpr int reflectionUnit = 13; // Forward+ buffers occupy 9 through 12.
 GLuint ambientTex = 0, aoFBO = 0, aoTex = 0, aoResolveFBO = 0;
 constexpr GLenum opaqueTargets[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
                                     GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
@@ -478,19 +632,19 @@ constexpr GLenum opaqueTargets[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
 void applyAmbientOcclusion() {
     glDisable(GL_DEPTH_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, aoFBO);
-    glViewport(0, 0, (fbWidth + 1) / 2, (fbHeight + 1) / 2);
+    glViewport(0, 0, (Graphics::width + 1) / 2, (Graphics::height + 1) / 2);
     ssaoShader.useShaderProgram();
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, hdrDepthTex);
     glUniform1i(ssaoShader.getUniformLocation("depthTexture"), 0);
     glUniformMatrix4fv(ssaoShader.getUniformLocation("invProjection"), 1, GL_FALSE,
                        glm::value_ptr(glm::inverse(renderProjection)));
-    glUniform1f(ssaoShader.getUniformLocation("focalPixels"), 0.5f * fbHeight * renderProjection[1][1]);
+    glUniform1f(ssaoShader.getUniformLocation("focalPixels"), 0.5f * Graphics::height * renderProjection[1][1]);
     drawFullscreenQuad();
 
     // Only the HDR color is attached here, so depth and ambient are safe to sample.
     glBindFramebuffer(GL_FRAMEBUFFER, aoResolveFBO);
-    glViewport(0, 0, fbWidth, fbHeight);
+    glViewport(0, 0, Graphics::width, Graphics::height);
     aoResolveShader.useShaderProgram();
     glUniform1i(aoResolveShader.getUniformLocation("depthTexture"), 0);
     glActiveTexture(GL_TEXTURE1);
@@ -517,6 +671,10 @@ void applyAmbientOcclusion() {
 void destroyPostProcessFBOs() {
     if (reflectionFBO) { glDeleteFramebuffers(1, &reflectionFBO); reflectionFBO = 0; }
     if (reflectionTex) { glDeleteTextures(1, &reflectionTex); reflectionTex = 0; }
+    glDeleteFramebuffers(8, fogRowFBO);
+    glDeleteTextures(2, fogRows);
+    for (auto& fbo : fogRowFBO) fbo = 0;
+    for (auto& tex : fogRows) tex = 0;
     if (fogResolveFBO) { glDeleteFramebuffers(1, &fogResolveFBO); fogResolveFBO = 0; }
     if (fogNoise) { glDeleteTextures(1, &fogNoise); fogNoise = 0; }
     if (reflectionDepth) { glDeleteTextures(1, &reflectionDepth); reflectionDepth = 0; }
@@ -531,8 +689,6 @@ void destroyPostProcessFBOs() {
     if (hdrDepthTex) { glDeleteTextures(1, &hdrDepthTex); hdrDepthTex = 0; }
     if (ssrFBO) { glDeleteFramebuffers(1, &ssrFBO); ssrFBO = 0; }
     if (ssrTex) { glDeleteTextures(1, &ssrTex); ssrTex = 0; }
-    if (volFBO) { glDeleteFramebuffers(1, &volFBO); volFBO = 0; }
-    if (volTex) { glDeleteTextures(1, &volTex); volTex = 0; }
     for (int i = 0; i < 2; ++i) {
         if (taaFBO[i]) { glDeleteFramebuffers(1, &taaFBO[i]); taaFBO[i] = 0; }
         if (taaTex[i]) { glDeleteTextures(1, &taaTex[i]); taaTex[i] = 0; }
@@ -542,7 +698,10 @@ void destroyPostProcessFBOs() {
 }
 
 // shortcut: HDR targets are single-sample (no MSAA); TAA hides most edge aliasing.
-void createPostProcessFBOs(int width, int height) {
+void createPostProcessFBOs(int nativeWidth, int nativeHeight) {
+    allocatedQuality = Graphics::quality;
+    const int width = Graphics::width = Graphics::scaled(nativeWidth, Graphics::scale);
+    const int height = Graphics::height = Graphics::scaled(nativeHeight, Graphics::scale);
     destroyPostProcessFBOs();
 
     auto makeColorTarget = [](GLuint& fbo, GLuint& tex, int w, int h, const char* label, GLint format = GL_RGBA16F) {
@@ -613,7 +772,7 @@ void createPostProcessFBOs(int width, int height) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hdrColorTex, 0);
     checkFramebufferComplete("aoResolveFBO");
 
-    const int rw = (width + 1) / 2, rh = (height + 1) / 2;
+    const int rw = Graphics::reflection(width), rh = Graphics::reflection(height);
     makeColorTarget(reflectionFBO, reflectionTex, rw, rh, "reflectionFBO");
     glGenTextures(1, &reflectionDepth);
     glBindTexture(GL_TEXTURE_2D, reflectionDepth);
@@ -629,10 +788,32 @@ void createPostProcessFBOs(int width, int height) {
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
     }
-    // 64 logarithmic distance slices in an 8 x 8 atlas, one cell per 8 x 8 pixels.
-    volWidth = (width + 7) / 8;
-    volHeight = (height + 7) / 8;
-    makeColorTarget(volFBO, volTex, volWidth * 8, volHeight * 8, "fog volume");
+    // 64 logarithmic distance slices in eight rows of eight layers, cell size depends on the preset.
+    const int volWidth = Graphics::fogGrid(width);
+    const int volHeight = Graphics::fogGrid(height);
+    // GL 4.1 supports eight draw buffers. Alternate atlas rows between two
+    // arrays so each pass can read its predecessor without framebuffer feedback.
+    glGenTextures(2, fogRows);
+    for (GLuint tex : fogRows) {
+        glBindTexture(GL_TEXTURE_2D_ARRAY, tex);
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA16F, volWidth, volHeight, 32,
+                     0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    }
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    glGenFramebuffers(8, fogRowFBO);
+    for (int row = 0; row < 8; ++row) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fogRowFBO[row]);
+        GLenum targets[8];
+        for (int i = 0; i < 8; ++i) {
+            targets[i] = GL_COLOR_ATTACHMENT0 + i;
+            glFramebufferTextureLayer(GL_FRAMEBUFFER, targets[i], fogRows[row % 2],
+                                      0, (row / 2) * 8 + i);
+        }
+        glDrawBuffers(8, targets);
+        checkFramebufferComplete("integrated fog");
+    }
     glGenFramebuffers(1, &fogResolveFBO);
 
     std::mt19937 randomFog(37);
@@ -646,7 +827,7 @@ void createPostProcessFBOs(int width, int height) {
     glBindTexture(GL_TEXTURE_3D, 0);
 
     for (int i = 0; i < 2; ++i) {
-        makeColorTarget(blurFBO[i], blurTex[i], width, height, i == 0 ? "blurFBO[0]" : "blurFBO[1]");
+        makeColorTarget(blurFBO[i], blurTex[i], (width + 1) / 2, (height + 1) / 2, i == 0 ? "blurFBO[0]" : "blurFBO[1]");
     }
 
     taaWrite = 0;
@@ -700,18 +881,17 @@ static void setLightUniforms(const gps::Shader& shader) {
     glUniform3fv(shader.getUniformLocation("spotLightColor"), 1, glm::value_ptr(spotColor));
 }
 
-// Light the volume once per view, then integrate only as far as each pixel's depth.
+// Light and integrate low-resolution rays, then resolve at each pixel's depth.
 // A reflected ray starts at the asphalt: the main view covers the camera-to-road leg.
 static void renderFog(const glm::mat4& invVP, const glm::vec3& eye, GLuint color,
                       const glm::vec4& mirrorPlane = glm::vec4(0.f)) {
     if (!fogEnabled || fogDensity <= 0.f) return;
     const bool mirror = color == reflectionTex;
-    const int width = mirror ? (fbWidth + 1) / 2 : fbWidth;
-    const int height = mirror ? (fbHeight + 1) / 2 : fbHeight;
-    const int gridX = (width + 7) / 8, gridY = (height + 7) / 8;
+    const int width = mirror ? Graphics::reflection(Graphics::width) : Graphics::width;
+    const int height = mirror ? Graphics::reflection(Graphics::height) : Graphics::height;
+    const int gridX = Graphics::fogGrid(width), gridY = Graphics::fogGrid(height);
     glDisable(GL_DEPTH_TEST);
-    glBindFramebuffer(GL_FRAMEBUFFER, volFBO);
-    glViewport(0, 0, gridX * 8, gridY * 8);
+    glViewport(0, 0, gridX, gridY);
     auto& shader = volumetricShader;
     shader.useShaderProgram();
     setLightUniforms(shader);
@@ -729,7 +909,14 @@ static void renderFog(const glm::mat4& invVP, const glm::vec3& eye, GLuint color
     glBindTexture(GL_TEXTURE_2D, shadowMap);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_3D, fogNoise);
-    drawFullscreenQuad();
+    glActiveTexture(GL_TEXTURE2);
+    const GLint rowLoc = shader.getUniformLocation("row");
+    for (int row = 0; row < 8; ++row) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fogRowFBO[row]);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, fogRows[1 - row % 2]);
+        glUniform1i(rowLoc, row);
+        drawFullscreenQuad();
+    }
 
     // Keep depth detached while sampling it. Preserve HDR alpha (planar coverage).
     glBindFramebuffer(GL_FRAMEBUFFER, fogResolveFBO);
@@ -743,7 +930,10 @@ static void renderFog(const glm::mat4& invVP, const glm::vec3& eye, GLuint color
     glUniformMatrix4fv(resolve.getUniformLocation("invViewProjection"), 1, GL_FALSE, glm::value_ptr(invVP));
     glUniform3fv(resolve.getUniformLocation("cameraPos"), 1, glm::value_ptr(eye));
     glUniform4fv(resolve.getUniformLocation("mirrorPlane"), 1, glm::value_ptr(mirrorPlane));
-    glBindTexture(GL_TEXTURE_2D, volTex);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, fogRows[0]);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, fogRows[1]);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, mirror ? reflectionDepth : hdrDepthTex);
     glEnable(GL_BLEND);
@@ -765,8 +955,9 @@ void postProcess() {
     // Screen-space reflections on the wet surface.
     const float wetness = sceneWetness();
     if (ssrEnabled && wetness >= 0.02f) {
+        Performance::pass(Performance::SSR);
         glBindFramebuffer(GL_FRAMEBUFFER, ssrFBO);
-        glViewport(0, 0, fbWidth, fbHeight);
+        glViewport(0, 0, Graphics::width, Graphics::height);
         ssrShader.useShaderProgram();
         glUniformMatrix4fv(ssrViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(currentVP));
         glUniformMatrix4fv(ssrInvViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(invVP));
@@ -784,14 +975,16 @@ void postProcess() {
         sceneTex = ssrTex;
     }
 
+    if (fogEnabled && fogDensity > 0.f) Performance::pass(Performance::Fog);
     renderFog(invVP, myCamera.getPosition(), sceneTex);
 
     // Temporal accumulation with reprojection and neighbourhood clamp.
     static bool taaHistoryValid = false;
     if (taaEnabled) {
+        Performance::pass(Performance::TAA);
         int write = taaWrite;
         glBindFramebuffer(GL_FRAMEBUFFER, taaFBO[write]);
-        glViewport(0, 0, fbWidth, fbHeight);
+        glViewport(0, 0, Graphics::width, Graphics::height);
         taaShader.useShaderProgram();
         glUniformMatrix4fv(taaInvViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(invVP));
         glUniformMatrix4fv(taaPrevViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(prevViewProjection));
@@ -821,27 +1014,21 @@ void postProcess() {
     // Bloom.
     GLuint bloomSrc = hdrBrightTex;
     if (bloomEnabled && bloomStrength > 0.0f) {
-        for (int iteration = 0; iteration < 2; ++iteration) {
-            glBindFramebuffer(GL_FRAMEBUFFER, blurFBO[0]);
-            glViewport(0, 0, fbWidth, fbHeight);
-            blurShader.useShaderProgram();
-            glUniform1i(blurHorizontalLoc, 1);
-            glActiveTexture(GL_TEXTURE0);
+        Performance::pass(Performance::Bloom);
+        glViewport(0, 0, (Graphics::width + 1) / 2, (Graphics::height + 1) / 2);
+        blurShader.useShaderProgram();
+        glActiveTexture(GL_TEXTURE0);
+        glUniform1i(blurImageLoc, 0);
+        for (int axis = 0; axis < 2; ++axis) {
+            glBindFramebuffer(GL_FRAMEBUFFER, blurFBO[axis]);
+            glUniform1i(blurHorizontalLoc, axis == 0);
             glBindTexture(GL_TEXTURE_2D, bloomSrc);
-            glUniform1i(blurImageLoc, 0);
             drawFullscreenQuad();
-
-            glBindFramebuffer(GL_FRAMEBUFFER, blurFBO[1]);
-            blurShader.useShaderProgram();
-            glUniform1i(blurHorizontalLoc, 0);
-            glBindTexture(GL_TEXTURE_2D, blurTex[0]);
-            glUniform1i(blurImageLoc, 0);
-            drawFullscreenQuad();
-
-            bloomSrc = blurTex[1];
+            bloomSrc = blurTex[axis];
         }
     }
 
+    Performance::pass(Performance::Composite);
     // Final composite: motion blur, bloom and tone mapping.
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, fbWidth, fbHeight);
@@ -894,12 +1081,13 @@ void renderSkybox(const glm::mat4& cameraView) {
     glm::vec3 horizon = currentFogColor();
     glUniform3fv(skyHorizonLoc, 1, glm::value_ptr(horizon));
     glUniform3fv(skyMoonColorLoc, 1, glm::value_ptr(moonColor));
-    glUniform1f(skyTimeLoc, (float)glfwGetTime());
+    glUniform1f(skyTimeLoc, Performance::animationTime());
     glUniform1f(skyCloudTimeLoc, cloudTime);
     glUniform1f(skyStarRotationLoc, sceneSkyHour() / 24.0f * 6.2831853f);
     glUniform1f(skyPollutionLoc, 1.0f);
 
     glBindVertexArray(skyboxVAO);
+    Performance::draw();
     glDrawArrays(GL_TRIANGLES, 0, 36);
     glBindVertexArray(0);
 
@@ -911,7 +1099,7 @@ void renderSkybox(const glm::mat4& cameraView) {
 
 void updateRain(float dt) {
     glm::vec3 cam = myCamera.getPosition();
-    float time = (float)glfwGetTime();
+    float time = Performance::animationTime();
     glm::vec3 wind(std::sin(time * 0.7f) * 4.0f, 0.0f, std::cos(time * 0.5f) * 2.5f);
 
     const GLsizeiptr bufferBytes = (GLsizeiptr)(rainVertices.size() * sizeof(float));
@@ -922,7 +1110,7 @@ void updateRain(float dt) {
                                           GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
     float* out = dst ? dst : rainVertices.data();
 
-    for (int i = 0; i < RAIN_COUNT; ++i) {
+    for (int i = 0; i < RAIN_COUNT * Graphics::preset().rainPercent / 100; ++i) {
         glm::vec3& drop = rainDrops[i];
         drop.y -= rainSpeeds[i] * dt;
         drop.x += wind.x * dt * 0.5f;
@@ -974,8 +1162,24 @@ void initOpenGLState() {
     glEnable(GL_MULTISAMPLE);
 }
 
+void destroyOcclusionResources() {
+    for (auto& queries : occlusionQueries) {
+        glDeleteQueries(queries.size(), queries.data());
+        queries.fill(0);
+    }
+    glDeleteVertexArrays(1, &occlusionVAO);
+    occlusionVAO = 0;
+    if (fadeShader.shaderProgram) glDeleteProgram(fadeShader.shaderProgram);
+    if (occlusionShader.shaderProgram) glDeleteProgram(occlusionShader.shaderProgram);
+    occlusionShader.shaderProgram = 0;
+}
+
 void initShaders() {
+    occlusionShader.loadShader("shaders/occlusion.vert", "shaders/depth.frag");
+    glGenVertexArrays(1, &occlusionVAO);
+    for (auto& queries : occlusionQueries) glGenQueries(queries.size(), queries.data());
     sceneShader.loadShader("shaders/scene.vert", "shaders/scene.frag");
+    fadeShader.loadShader("shaders/scene.vert", "shaders/scene.frag", "#define LOD_FADE");
     depthShader.loadShader("shaders/depth.vert", "shaders/depth.frag");
     rainShader.loadShader("shaders/rain.vert", "shaders/rain.frag");
     rainParticleShader.loadShader("shaders/particles.vert", "shaders/particles.frag");
@@ -992,40 +1196,10 @@ void initShaders() {
 }
 
 void initUniforms() {
-    sceneShader.useShaderProgram();
-    GLuint program = sceneShader.shaderProgram;
-
-    glUniform1i(sceneShader.getUniformLocation("reflectionTexture"), reflectionUnit);
-    reflectionStrengthLoc = sceneShader.getUniformLocation("reflectionStrength");
     initRoughnessMap();
-    glUniform1i(glGetUniformLocation(program, "roughnessMap"), 4);
-    roughnessSurfaceLoc = glGetUniformLocation(program, "roughnessSurface");
-    clearCoatLoc = glGetUniformLocation(program, "clearCoat");
     initDetailNormalMap();
-    glUniform1i(glGetUniformLocation(program, "detailNormalMap"), 5);
-    normalDetailLoc = glGetUniformLocation(program, "normalDetail");
-    modelLoc = glGetUniformLocation(program, "model");
-    prevModelLoc = glGetUniformLocation(program, "prevModel");
-    viewLoc = glGetUniformLocation(program, "view");
-    projectionLoc = glGetUniformLocation(program, "projection");
-    currUnjitteredVPLoc = glGetUniformLocation(program, "currUnjitteredVP");
-    prevUnjitteredVPLoc = glGetUniformLocation(program, "prevUnjitteredVP");
-    normalMatrixLoc = glGetUniformLocation(program, "normalMatrix");
-    viewPosLoc = glGetUniformLocation(program, "viewPos");
-    flatShadingLoc = glGetUniformLocation(program, "flatShading");
-    accentColorLoc = glGetUniformLocation(program, "accentColor");
-    accentMixLoc = glGetUniformLocation(program, "accentMix");
-    emissiveColorLoc = glGetUniformLocation(program, "emissiveColor");
-    lightSpaceMatrixLoc = glGetUniformLocation(program, "lightSpaceMatrix");
-    fogColorLoc = glGetUniformLocation(program, "fogColor");
-    wetnessLoc = glGetUniformLocation(program, "wetness");
-    objectAlphaLoc = glGetUniformLocation(program, "objectAlpha");
-    sceneUseInstancingLoc = glGetUniformLocation(program, "useInstancing");
-
-    glUniform1i(glGetUniformLocation(program, "shadowMap"), 8);
-    glUniform3fv(fogColorLoc, 1, glm::value_ptr(fogColor));
-    glUniform1f(objectAlphaLoc, 1.0f);
-    glUniform1i(sceneUseInstancingLoc, 0);
+    regular.init(sceneShader);
+    fading.init(fadeShader);
 
     rainShader.useShaderProgram();
     rainViewProjectionLoc = glGetUniformLocation(rainShader.shaderProgram, "viewProjection");
@@ -1063,14 +1237,11 @@ void initUniforms() {
     glUniform1i(volumetricShader.getUniformLocation("maxTileLights"), MAX_TILE_LIGHTS);
     for (size_t i = 0; i < lightBuffers.size(); ++i)
         glUniform1i(volumetricShader.getUniformLocation(lightBuffers[i].uniform), firstLightTextureUnit + int(i));
+    glUniform1i(volumetricShader.getUniformLocation("previous"), 2);
     fogResolveShader.useShaderProgram();
     glUniform1i(fogResolveShader.getUniformLocation("depthTexture"), 0);
-    glUniform1i(fogResolveShader.getUniformLocation("volume"), 1);
-
-    sceneShader.useShaderProgram();
-    parallaxStrengthLoc = glGetUniformLocation(sceneShader.shaderProgram, "parallaxStrength");
-    sceneTileGridLoc = glGetUniformLocation(sceneShader.shaderProgram, "tileGrid");
-    sceneTilePixelSizeLoc = glGetUniformLocation(sceneShader.shaderProgram, "tilePixelSize");
+    glUniform1i(fogResolveShader.getUniformLocation("evenRows"), 1);
+    glUniform1i(fogResolveShader.getUniformLocation("oddRows"), 2);
 
     postShader.useShaderProgram();
     postSceneLoc = glGetUniformLocation(postShader.shaderProgram, "sceneTexture");
@@ -1091,7 +1262,7 @@ void initUniforms() {
 }
 
 void renderShadowPass() {
-    glViewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+    glViewport(0, 0, allocatedShadowSize, allocatedShadowSize);
     glBindFramebuffer(GL_FRAMEBUFFER, shadowFBO);
     glClear(GL_DEPTH_BUFFER_BIT);
 
@@ -1119,11 +1290,11 @@ void renderShadowPass() {
         drawDepth(pitBoxAsset->model, box);
         for (const auto& mechanic : crew) drawDepth(pitMechanicAsset->model, mechanic);
     }
-    if (circuitCatalog()[selectedCircuit].pineForest && pineTreeAsset && !pineInstances.empty()) {
-        glUniformMatrix4fv(depthModelLoc, 1, GL_FALSE, glm::value_ptr(pineTreeAsset->transform));
+    if (circuitCatalog()[selectedCircuit].pineForest && pineTrees[0] && !pineInstances.empty()) {
+        glUniformMatrix4fv(depthModelLoc, 1, GL_FALSE, glm::value_ptr(pineTrees[0]->transform));
         glUniform1i(depthUseInstancingLoc, 1);
-        cullPines(lightSpaceMatrix);
-        pineTreeAsset->model.DrawInstanced(depthShader, visiblePineCount);
+        cullPines(lightSpaceMatrix, true);
+        drawPines(depthShader, visiblePines);
         glUniform1i(depthUseInstancingLoc, 0);
     }
     for (int c = 0; c < CAR_COUNT; ++c) {
@@ -1131,12 +1302,12 @@ void renderShadowPass() {
         if (scenePhase() == SessionPhase::Qualifying && c != selectedDriver) continue;
         const CarState& state = Replay::sceneCars()[c];
         int liv = std::clamp(state.liveryIndex, 0, (int)carBodies.size() - 1);
-        if (carBodies[liv]) drawDepth(carBodies[liv]->model, state.bodyTransform);
+        if (carBodies[liv]) drawDepth(carLevels[c].dominant() == 2 ? reducedBody->model : carBodies[liv]->model, state.bodyTransform);
         if (state.frontWingDamage < 1.f && carFrontWings[liv]) drawDepth(carFrontWings[liv]->model, state.bodyTransform);
         if (carHelmets[liv]) drawDepth(carHelmets[liv]->model, state.bodyTransform);
         if (carDrsFlaps[liv]) drawDepth(carDrsFlaps[liv]->model, state.drsTransform);
         for (int i = 0; i < 4; ++i) {
-            drawDepth(carWheels[i]->model, state.wheelTransforms[i]);
+            drawDepth(wheelModel(carLevels[c].dominant(), i), state.wheelTransforms[i]);
         }
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
@@ -1146,7 +1317,7 @@ void renderShadowPass() {
     glDisable(GL_CULL_FACE);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(2.0f, 4.0f);
-    if (crowdAsset && circuitCatalog()[selectedCircuit].localScenery.empty()) drawDepth(crowdAsset->model, crowdAsset->transform);
+    if (crowdAsset && circuitCatalog()[selectedCircuit].localScenery.empty()) drawDepth(crowdModel(crowdLevels[0].dominant()), crowdAsset->transform);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
@@ -1154,7 +1325,7 @@ void renderShadowPass() {
     glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, fbWidth, fbHeight);
+    glViewport(0, 0, Graphics::width, Graphics::height);
 }
 
 void renderRain() {
@@ -1166,7 +1337,8 @@ void renderRain() {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
-    glDrawArrays(GL_LINES, 0, 2 * static_cast<int>(RAIN_COUNT * sceneRain()));
+    Performance::draw();
+    glDrawArrays(GL_LINES, 0, 2 * static_cast<int>(RAIN_COUNT * Graphics::preset().rainPercent / 100 * sceneRain()));
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glBindVertexArray(0);
@@ -1193,6 +1365,7 @@ void renderRainParticles() {
 
     rainParticleShader.useShaderProgram();
     glm::mat4 viewProjection = renderProjection * view;
+    glUniform1f(rainParticleShader.getUniformLocation("renderScale"), Graphics::scale / 100.f);
     glUniformMatrix4fv(rainParticleViewProjectionLoc, 1, GL_FALSE, glm::value_ptr(viewProjection));
 
     glBindVertexArray(rainParticleVAO);
@@ -1203,6 +1376,7 @@ void renderRainParticles() {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE);
     glDepthMask(GL_FALSE);
+    Performance::draw();
     glDrawArrays(GL_POINTS, 0, count);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
@@ -1288,6 +1462,7 @@ void renderRacingLine() {
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(-1.0f, -1.0f);
+    Performance::draw();
     glDrawArrays(GL_TRIANGLE_STRIP, 0, static_cast<GLsizei>(mesh.size()));
     glDisable(GL_POLYGON_OFFSET_FILL);
     glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
@@ -1308,6 +1483,83 @@ glm::vec4 roadPlane(const glm::vec3& eye) {
     glm::vec3 point = samplePath(nearestSplineDistance(eye), tangent);
     glm::vec3 normal = glm::normalize(glm::vec3(0, 1, 0) - tangent * tangent.y);
     return glm::vec4(normal, -glm::dot(normal, point));
+}
+
+gps::Bounds carBounds(const CarState& car) {
+    const int liv = std::clamp(car.liveryIndex, 0, int(carBodies.size()) - 1);
+    gps::Bounds bounds;
+    for (const auto* part : {carBodies[liv].get(), carFrontWings[liv].get(), carHelmets[liv].get()})
+        if (part) bounds.include(part->model.localBounds(), car.bodyTransform);
+    if (carDrsFlaps[liv]) bounds.include(carDrsFlaps[liv]->model.localBounds(), car.drsTransform);
+    for (int i = 0; i < 4; ++i)
+        bounds.include(carWheels[i]->model.localBounds(), car.wheelTransforms[i]);
+    return bounds;
+}
+
+bool opaqueCar(int c) {
+    return !Replay::sceneCars()[c].retired &&
+           (scenePhase() != SessionPhase::Qualifying || c == selectedDriver);
+}
+
+using PitCrew = std::array<glm::mat4, 4>;
+
+// Test all candidates against the current view's opaque scenery before consuming
+// any results. Only draw commands are conditional, so motion history stays current.
+QuerySet testOcclusion(const glm::mat4& vp, bool mirrored,
+                       const std::array<PitCrew, TEAM_COUNT>& crews, gps::CullingStats& stats) {
+    QuerySet active{};
+    if (!occlusionCullingEnabled || polygonMode != GL_FILL) return active;
+
+    const gps::Frustum frustum(vp);
+    const auto& nearPlane = frustum.planes[4];
+    // Nearby cars and crews are usually visible. Avoid large proxy draws and
+    // never test a box clipped by the near plane (e.g. the cockpit).
+    const float minimumDistance = 60.f * glm::length(glm::vec3(nearPlane));
+    auto test = [&](int slot, gps::Bounds box) {
+        if (glm::any(glm::greaterThan(box.low, box.high))) return;
+        box.low -= glm::vec3(0.05f);
+        box.high += glm::vec3(0.05f);
+        if (!frustum.intersects(box)) return;
+        const glm::vec3 nearest = glm::mix(box.low, box.high,
+            glm::lessThan(glm::vec3(nearPlane), glm::vec3(0)));
+        if (glm::dot(nearPlane, glm::vec4(nearest, 1.f)) <= minimumDistance) return;
+
+        if (!stats.occlusionTests) {
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthMask(GL_FALSE);
+            glDisable(GL_CULL_FACE);
+            glDepthFunc(GL_LEQUAL);
+            occlusionShader.useShaderProgram();
+            glUniformMatrix4fv(occlusionShader.getUniformLocation("viewProjection"), 1, GL_FALSE, glm::value_ptr(vp));
+            glBindVertexArray(occlusionVAO);
+        }
+        ++stats.occlusionTests;
+        active[slot] = occlusionQueries[mirrored][slot];
+        glUniform3fv(occlusionShader.getUniformLocation("boxMin"), 1, glm::value_ptr(box.low));
+        glUniform3fv(occlusionShader.getUniformLocation("boxMax"), 1, glm::value_ptr(box.high));
+        glBeginQuery(GL_ANY_SAMPLES_PASSED, active[slot]);
+        Performance::draw();
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 14);
+        glEndQuery(GL_ANY_SAMPLES_PASSED);
+    };
+    for (int i = 0; i < TEAM_COUNT; ++i) {
+        gps::Bounds bounds;
+        for (const auto& pose : crews[i])
+            bounds.include(pitMechanicAsset->model.localBounds(), pose);
+        test(CAR_COUNT + i, bounds);
+    }
+    for (int c = 0; c < CAR_COUNT; ++c)
+        if (opaqueCar(c)) test(c, carBounds(Replay::sceneCars()[c]));
+
+    if (stats.occlusionTests) {
+        glBindVertexArray(0);
+        glDepthFunc(GL_LESS);
+        glEnable(GL_CULL_FACE);
+        glDepthMask(GL_TRUE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        sceneShader.useShaderProgram();
+    }
+    return active;
 }
 
 // The mirror shares the opaque geometry, but only the main view advances motion history.
@@ -1333,11 +1585,12 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
 
     const glm::mat4 viewProjection = renderProjection * cameraView;
     gps::CullingStats stats;
-    cullPines(viewProjection);
+    // Omit the forest from wet asphalt reflections, including its instance upload.
+    if (!mirrored) cullPines(viewProjection, false);
     updateLighting(cameraView);
 
-    const int width = mirrored ? (fbWidth + 1) / 2 : fbWidth;
-    const int height = mirrored ? (fbHeight + 1) / 2 : fbHeight;
+    const int width = mirrored ? Graphics::reflection(Graphics::width) : Graphics::width;
+    const int height = mirrored ? Graphics::reflection(Graphics::height) : Graphics::height;
     glBindFramebuffer(GL_FRAMEBUFFER, mirrored ? reflectionFBO : hdrFBO);
     const bool useAO = ssaoEnabled && ssaoStrength > 0.f && polygonMode == GL_FILL;
     if (!mirrored) glDrawBuffers(useAO ? 4 : 3, opaqueTargets);
@@ -1346,20 +1599,40 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
     const float zeroVelocity[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     if (!mirrored) glClearBufferfv(GL_COLOR, 2, zeroVelocity);
 
-    sceneShader.useShaderProgram();
-    glUniformMatrix4fv(projectionLoc, 1, GL_FALSE, glm::value_ptr(renderProjection));
-    glUniformMatrix4fv(viewLoc, 1, GL_FALSE, glm::value_ptr(cameraView));
-    glUniformMatrix4fv(currUnjitteredVPLoc, 1, GL_FALSE, glm::value_ptr(currUnjitteredVP));
-    glUniformMatrix4fv(prevUnjitteredVPLoc, 1, GL_FALSE, glm::value_ptr(prevUnjitteredVP));
-    glUniform3fv(viewPosLoc, 1, glm::value_ptr(eye));
-    glUniform1i(flatShadingLoc, flatShading ? 1 : 0);
-    glUniformMatrix4fv(lightSpaceMatrixLoc, 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
-    glm::vec3 sceneFog = currentFogColor();
-    glUniform3fv(fogColorLoc, 1, glm::value_ptr(sceneFog));
-    glUniform1f(wetnessLoc, sceneWetness());
-    glUniform2i(sceneTileGridLoc, LIGHT_TILE_X, LIGHT_TILE_Y);
-    glUniform2f(sceneTilePixelSizeLoc, (float)width / LIGHT_TILE_X, (float)height / LIGHT_TILE_Y);
-    setLightUniforms(sceneShader);
+    SceneUniforms* u = &regular;
+    bool fadeReady = false;
+    float alpha = 1.f;
+    auto bindView = [&]() {
+        u->shader->useShaderProgram();
+        glUniformMatrix4fv(u->projectionLoc, 1, GL_FALSE, glm::value_ptr(renderProjection));
+        glUniformMatrix4fv(u->viewLoc, 1, GL_FALSE, glm::value_ptr(cameraView));
+        glUniformMatrix4fv(u->currUnjitteredVPLoc, 1, GL_FALSE, glm::value_ptr(currUnjitteredVP));
+        glUniformMatrix4fv(u->prevUnjitteredVPLoc, 1, GL_FALSE, glm::value_ptr(prevUnjitteredVP));
+        glUniform3fv(u->viewPosLoc, 1, glm::value_ptr(eye));
+        glUniform1i(u->flatShadingLoc, flatShading ? 1 : 0);
+        glUniformMatrix4fv(u->lightSpaceMatrixLoc, 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
+        glm::vec3 sceneFog = currentFogColor();
+        glUniform3fv(u->fogColorLoc, 1, glm::value_ptr(sceneFog));
+        glUniform1f(u->wetnessLoc, sceneWetness());
+        glUniform2i(u->sceneTileGridLoc, LIGHT_TILE_X, LIGHT_TILE_Y);
+        glUniform2f(u->sceneTilePixelSizeLoc, (float)width / LIGHT_TILE_X, (float)height / LIGHT_TILE_Y);
+        setLightUniforms(*u->shader);
+    };
+    bindView();
+    auto beginFade = [&]() {
+        u = &fading;
+        if (!fadeReady) {
+            bindView();
+            fadeReady = true;
+        } else {
+            fadeShader.useShaderProgram();
+        }
+        glUniform1f(u->objectAlphaLoc, alpha);
+    };
+    auto endFade = [&]() {
+        u = &regular;
+        sceneShader.useShaderProgram();
+    };
 
     glActiveTexture(GL_TEXTURE0 + reflectionUnit);
     glBindTexture(GL_TEXTURE_2D, reflectionStrength > 0.f ? reflectionTex : 0);
@@ -1371,30 +1644,32 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
     glBindTexture(GL_TEXTURE_2D, shadowMap);
     glActiveTexture(GL_TEXTURE0);
 
-    auto drawLit = [reflectionStrength, &viewProjection, &stats](gps::Model3D& model, const glm::mat4& transform, const glm::vec3& accent, float accentMix, float parallax,
+    auto drawLit = [reflectionStrength, &viewProjection, &stats, &u](gps::Model3D& model, const glm::mat4& transform, const glm::vec3& accent, float accentMix, float parallax,
                       const glm::vec3& emissive = glm::vec3(0.0f), const glm::mat4* prevTransform = nullptr,
-                      Surface surface = Surface::Plain) {
+                      Surface surface = Surface::Plain, const gps::Model3D* material = nullptr) {
         glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(transform)));
-        glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(transform));
-        glUniformMatrix4fv(prevModelLoc, 1, GL_FALSE, glm::value_ptr(prevTransform ? *prevTransform : transform));
-        glUniformMatrix3fv(normalMatrixLoc, 1, GL_FALSE, glm::value_ptr(normalMatrix));
-        glUniform3fv(accentColorLoc, 1, glm::value_ptr(accent));
-        glUniform1f(accentMixLoc, accentMix);
-        glUniform3fv(emissiveColorLoc, 1, glm::value_ptr(emissive));
-        glUniform1f(parallaxStrengthLoc, parallaxEnabled ? parallax : 0.0f);
-        glUniform1f(reflectionStrengthLoc, surface == Surface::Asphalt ? reflectionStrength : 0.f);
-        glUniform1i(roughnessSurfaceLoc, roughnessMappingEnabled ? static_cast<int>(surface) : 0);
-        glUniform2f(clearCoatLoc, clearCoatEnabled && surface == Surface::Paint ? clearCoatStrength : 0.f,
+        glUniformMatrix4fv(u->modelLoc, 1, GL_FALSE, glm::value_ptr(transform));
+        glUniformMatrix4fv(u->prevModelLoc, 1, GL_FALSE, glm::value_ptr(prevTransform ? *prevTransform : transform));
+        glUniformMatrix3fv(u->normalMatrixLoc, 1, GL_FALSE, glm::value_ptr(normalMatrix));
+        glUniform3fv(u->accentColorLoc, 1, glm::value_ptr(accent));
+        glUniform1f(u->accentMixLoc, accentMix);
+        glUniform3fv(u->emissiveColorLoc, 1, glm::value_ptr(emissive));
+        glUniform1f(u->parallaxStrengthLoc, parallaxEnabled ? parallax : 0.0f);
+        glUniform1f(u->reflectionStrengthLoc, surface == Surface::Asphalt ? reflectionStrength : 0.f);
+        glUniform1i(u->roughnessSurfaceLoc, roughnessMappingEnabled ? static_cast<int>(surface) : 0);
+        glUniform2f(u->clearCoatLoc, clearCoatEnabled && surface == Surface::Paint ? clearCoatStrength : 0.f,
                     clearCoatRoughness);
         // UV repeats and slope strength for each material.
         if (normalMappingEnabled && surface == Surface::Asphalt)
-            glUniform3f(normalDetailLoc, 3.0f, 7.0f, 0.38f);
+            glUniform3f(u->normalDetailLoc, 3.0f, 7.0f, 0.38f);
         else if (normalMappingEnabled && surface == Surface::Paint)
-            glUniform3f(normalDetailLoc, 1.0f, 1.0f, 0.075f);
+            glUniform3f(u->normalDetailLoc, 1.0f, 1.0f, 0.075f);
         else
-            glUniform3f(normalDetailLoc, 0, 0, 0);
+            glUniform3f(u->normalDetailLoc, 0, 0, 0);
         const gps::Frustum frustum(viewProjection * transform);
-        model.Draw(sceneShader, frustumCullingEnabled ? &frustum : nullptr, stats);
+        const unsigned before = stats.submittedTriangles;
+        model.Draw(*u->shader, frustumCullingEnabled ? &frustum : nullptr, stats, material);
+        if (stats.submittedTriangles != before) ++stats.models;
     };
     for (const auto& asset : sceneAssets) {
         if (mirrored && asset->name == "track") continue;
@@ -1404,6 +1679,9 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
                 asset->name == "tunnel_lights" ? glm::vec3(3.f, 2.45f, 1.65f) : glm::vec3(0), nullptr,
                 asset->name == "track" ? Surface::Asphalt : Surface::Plain);
     }
+    std::array<PitCrew, TEAM_COUNT> crews;
+    for (int i = 0; i < TEAM_COUNT; ++i) computePitMechanicTransforms(i, crews[i]);
+    const QuerySet queries = testOcclusion(viewProjection, mirrored, crews, stats);
     if (showSafetyCar()) {
         const double clock = Replay::active() ? Replay::scene().raceClock : raceTime;
         float beacon = std::fmod(clock, .48) < .24 ? 4.f : .2f;
@@ -1419,46 +1697,86 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
     }
     for (int i = 0; i < TEAM_COUNT; ++i) {
         glm::mat4 box = glm::translate(glm::mat4(1), glm::vec3(pitStations[i].x,0,0));
-        std::array<glm::mat4,4> crew;
-        computePitMechanicTransforms(i,crew);
+        const auto& crew = crews[i];
         drawLit(pitBoxAsset->model, box, TEAMS[i].crewColor, .35f, 0, currentPitSignalColor(i));
+        const GLuint query = queries[CAR_COUNT + i];
+        if (query) glBeginConditionalRender(query, GL_QUERY_NO_WAIT);
         for (int m = 0; m < 4; ++m) {
             drawLit(pitMechanicAsset->model, crew[m], TEAMS[i].crewColor, .65f, 0, glm::vec3(0.0f),
                     prevPitCrewValid ? &prevPitCrew[i][m] : &crew[m]);
             if (!mirrored) prevPitCrew[i][m] = crew[m];
         }
+        if (query) glEndConditionalRender();
     }
     if (!mirrored) prevPitCrewValid = true;
-    if (circuitCatalog()[selectedCircuit].pineForest && pineTreeAsset && !pineInstances.empty()) {
-        glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(pineTreeAsset->transform)));
-        glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(pineTreeAsset->transform));
-        glUniformMatrix4fv(prevModelLoc, 1, GL_FALSE, glm::value_ptr(pineTreeAsset->transform));
-        glUniformMatrix3fv(normalMatrixLoc, 1, GL_FALSE, glm::value_ptr(normalMatrix));
-        glUniform3fv(accentColorLoc, 1, glm::value_ptr(glm::vec3(1.0f)));
-        glUniform1f(accentMixLoc, 0.0f);
-        glUniform3fv(emissiveColorLoc, 1, glm::value_ptr(glm::vec3(0.0f)));
-        glUniform1i(sceneUseInstancingLoc, 1);
-        glUniform3f(normalDetailLoc, 0, 0, 0);
-        glUniform1i(roughnessSurfaceLoc, 0);
-        glUniform1f(reflectionStrengthLoc, 0.f);
-        glUniform2f(clearCoatLoc, 0.f, 0.f);
-        pineTreeAsset->model.DrawInstanced(sceneShader, visiblePineCount);
-        glUniform1i(sceneUseInstancingLoc, 0);
+    if (!mirrored && visiblePineCount > 0) {
+        auto drawBatch = [&](const PineBatches& batches) {
+            glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(pineTrees[0]->transform)));
+            glUniformMatrix4fv(u->modelLoc, 1, GL_FALSE, glm::value_ptr(pineTrees[0]->transform));
+            glUniformMatrix4fv(u->prevModelLoc, 1, GL_FALSE, glm::value_ptr(pineTrees[0]->transform));
+            glUniformMatrix3fv(u->normalMatrixLoc, 1, GL_FALSE, glm::value_ptr(normalMatrix));
+            glUniform3fv(u->accentColorLoc, 1, glm::value_ptr(glm::vec3(1.0f)));
+            glUniform1f(u->accentMixLoc, 0.0f);
+            glUniform3fv(u->emissiveColorLoc, 1, glm::value_ptr(glm::vec3(0.0f)));
+            glUniform1i(u->sceneUseInstancingLoc, 1);
+            glUniform3f(u->normalDetailLoc, 0, 0, 0);
+            glUniform1i(u->roughnessSurfaceLoc, 0);
+            glUniform1f(u->reflectionStrengthLoc, 0.f);
+            glUniform2f(u->clearCoatLoc, 0.f, 0.f);
+            drawPines(*u->shader, batches);
+            glUniform1i(u->sceneUseInstancingLoc, 0);
+        };
+        drawBatch(visiblePines);
+        if (std::any_of(fadingPines.begin(), fadingPines.end(), [](const auto& b) { return !b.empty(); })) {
+            beginFade();
+            drawBatch(fadingPines);
+            endFade();
+        }
     }
+
+    // Complementary masks retain opaque depth and velocity writes. Secondary
+    // passes need only the dominant mesh. Shared parts are drawn just once.
+    auto drawDetail = [&](const gps::DetailTransition& lod, auto draw) {
+        if (mirrored || !lod.fading()) {
+            draw(lod.dominant());
+            return;
+        }
+        beginFade();
+        glUniform1f(u->lodFadeLoc, -lod.targetMask());
+        draw(lod.from);
+        glUniform1f(u->lodFadeLoc, lod.targetMask());
+        draw(lod.target);
+        endFade();
+    };
 
     // Animated crowd: subtle vertical oscillation + slight rotation (applause/enthusiasm)
     if (crowdAsset && circuitCatalog()[selectedCircuit].localScenery.empty()) {
-        float t = (float)glfwGetTime();
+        float t = Performance::animationTime();
         float sway = 0.015f * sinf(t * 2.3f) + 0.008f * sinf(t * 3.7f);
         float twist = 0.003f * sinf(t * 1.9f) + 0.002f * cosf(t * 2.8f);
         glm::mat4 crowdTransform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, sway, 0.0f))
                                  * glm::rotate(glm::mat4(1.0f), twist, glm::vec3(0.0f, 1.0f, 0.0f));
         glm::mat4 prevCrowd = prevCrowdValid ? prevCrowdTransform : crowdTransform;
-        drawLit(crowdAsset->model, crowdTransform, glm::vec3(1.0f), 0.0f, 0.0f, glm::vec3(0.0f), &prevCrowd);
-        for (const auto& stand : cornerCrowds) {
-            if (glm::distance(eye, glm::vec3(stand[3])) < 280) {
+        drawDetail(crowdLevels[0], [&](int level) {
+            drawLit(crowdModel(level), crowdTransform, glm::vec3(1), 0, 0, glm::vec3(0), &prevCrowd);
+        });
+        for (size_t i = 0; i < cornerCrowds.size(); ++i) {
+            const auto& stand = cornerCrowds[i];
+            const float distance = glm::distance(eye, glm::vec3(stand[3]));
+            if (distance < 280.f) {
                 glm::mat4 prevStandCrowd = stand * prevCrowd;
-                drawLit(crowdAsset->model, stand * crowdTransform, glm::vec3(1), 0, 0, glm::vec3(0.0f), &prevStandCrowd);
+                auto drawStand = [&](int level) {
+                    drawLit(crowdModel(level), stand * crowdTransform, glm::vec3(1), 0, 0, glm::vec3(0), &prevStandCrowd);
+                };
+                const auto& lod = crowdLevels[i + 1];
+                if (!mirrored && lodEnabled && smoothLod && polygonMode == GL_FILL && distance > 260.f) {
+                    beginFade();
+                    glUniform1f(u->lodFadeLoc, (280.f - distance) / 20.f);
+                    drawStand(lod.dominant());
+                    endFade();
+                } else {
+                    drawDetail(lod, drawStand);
+                }
             }
         }
         if (!mirrored) {
@@ -1467,8 +1785,8 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
         }
     }
 
-    glUniform1f(objectAlphaLoc, 1.0f);
-    float timeNow = (float)glfwGetTime();
+    glUniform1f(u->objectAlphaLoc, 1.0f);
+    float timeNow = Performance::animationTime();
     auto drawCar = [&](int c, bool ghost) {
         const CarState& state = Replay::sceneCars()[c];
         int liv = std::clamp(state.liveryIndex, 0, (int)carBodies.size() - 1);
@@ -1483,7 +1801,13 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
         const glm::mat4* prevBodyPtr = (!ghost && prevCarValid[c]) ? &prevCarBody[c] : nullptr;
         const glm::mat4* prevDrsPtr = (!ghost && prevCarValid[c]) ? &prevCarDrs[c] : nullptr;
         if (carBodies[liv]) {
-            drawLit(carBodies[liv]->model, state.bodyTransform, state.accentColor, state.accentMix, 0.0f, rainLightEmissive, prevBodyPtr, Surface::Paint);
+            auto& body = carBodies[liv]->model;
+            auto drawBody = [&](int level) {
+                drawLit(level == 2 ? reducedBody->model : body, state.bodyTransform, state.accentColor,
+                        state.accentMix, 0.f, rainLightEmissive, prevBodyPtr, Surface::Paint, &body);
+            };
+            if (carLevels[c].from == 2 || carLevels[c].target == 2) drawDetail(carLevels[c], drawBody);
+            else drawBody(0);
         }
         if (state.frontWingDamage < 1.f && carFrontWings[liv])
             drawLit(carFrontWings[liv]->model, state.bodyTransform, state.accentColor, state.accentMix, 0.0f, glm::vec3(0.0f), prevBodyPtr, Surface::Paint);
@@ -1494,10 +1818,12 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
             drawLit(carDrsFlaps[liv]->model, state.drsTransform, state.accentColor, state.accentMix, 0.0f, glm::vec3(0.0f), prevDrsPtr, Surface::Paint);
         }
         const glm::vec3& tireColor = TIRE_COMPOUNDS[state.tireCompound].color;
-        for (int i = 0; i < 4; ++i) {
-            const glm::mat4* prevWheelPtr = (!ghost && prevCarValid[c]) ? &prevCarWheels[c][i] : nullptr;
-            drawLit(carWheels[i]->model, state.wheelTransforms[i], tireColor, -0.95f, 0.0f, glm::vec3(0.0f), prevWheelPtr);
-        }
+        drawDetail(carLevels[c], [&](int level) {
+            for (int i = 0; i < 4; ++i) {
+                const auto* previous = (!ghost && prevCarValid[c]) ? &prevCarWheels[c][i] : nullptr;
+                drawLit(wheelModel(level, i), state.wheelTransforms[i], tireColor, -.95f, 0, glm::vec3(0), previous);
+            }
+        });
         if (!mirrored && !ghost) {
             prevCarBody[c] = state.bodyTransform;
             prevCarDrs[c] = state.drsTransform;
@@ -1507,20 +1833,24 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
     };
 
     for (int c = 0; c < CAR_COUNT; ++c) {
-        if (Replay::sceneCars()[c].retired || (scenePhase() == SessionPhase::Qualifying && c != selectedDriver)) {
+        if (!opaqueCar(c)) {
             if (!mirrored) prevCarValid[c] = false;
             continue;
         }
+        if (queries[c]) glBeginConditionalRender(queries[c], GL_QUERY_NO_WAIT);
         drawCar(c, false);
+        if (queries[c]) glEndConditionalRender();
     }
 
     if (mirrored) return;
 
     if (useAO) {
+        Performance::pass(Performance::AO);
         applyAmbientOcclusion();
         sceneShader.useShaderProgram();
     }
 
+    Performance::pass(Performance::Effects);
     // Translucent / sky / rain passes must not overwrite the opaque velocity buffer.
     const GLenum hdrColorBright[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
     glDrawBuffers(2, hdrColorBright);
@@ -1529,33 +1859,41 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
-        glUniform1f(objectAlphaLoc, 0.30f);
+        alpha = .3f;
+        glUniform1f(u->objectAlphaLoc, alpha);
         for (int c = 0; c < CAR_COUNT; ++c) {
             if (c == selectedDriver || !qualiActive[c] || Replay::sceneCars()[c].retired) continue;
             drawCar(c, true);
         }
-        glUniform1f(objectAlphaLoc, 1.0f);
+        glUniform1f(u->objectAlphaLoc, 1.0f);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
     mainViewStats = stats;
-    glUniform3fv(emissiveColorLoc, 1, glm::value_ptr(glm::vec3(0.0f)));
+    glUniform3fv(u->emissiveColorLoc, 1, glm::value_ptr(glm::vec3(0.0f)));
 }
 }
 
 void renderScene(float dt) {
+    // Rebuild once at the frame boundary after applying settings or resizing.
+    if (allocatedShadowSize != Graphics::preset().shadowSize) initShadowResources();
+    if (allocatedQuality != Graphics::quality ||
+        Graphics::width != Graphics::scaled(fbWidth, Graphics::scale) ||
+        Graphics::height != Graphics::scaled(fbHeight, Graphics::scale))
+        createPostProcessFBOs(fbWidth, fbHeight);
     static int jitterFrame = 0;
     static const glm::vec2 halton[8] = {
         {0.5f, 0.333333f}, {0.25f, 0.666667f}, {0.75f, 0.111111f}, {0.125f, 0.444444f},
         {0.625f, 0.777778f}, {0.375f, 0.222222f}, {0.875f, 0.555556f}, {0.0625f, 0.888889f}
     };
     glm::vec2 jitter(0.0f);
-    if (taaEnabled) jitter = (halton[jitterFrame++ % 8] * 2.0f - 1.0f) / glm::vec2(fbWidth, fbHeight);
+    if (taaEnabled) jitter = (halton[jitterFrame++ % 8] * 2.0f - 1.0f) / glm::vec2(Graphics::width, Graphics::height);
     glm::mat4 baseProjection = projection;
     if (Replay::active() || onboard()) {
         const float fov = Replay::active() ? Replay::fieldOfView() : 64.f + 5.f * headMotion.speedFraction;
         baseProjection = glm::perspective(glm::radians(fov), float(fbWidth) / float(fbHeight), 0.035f, 2000.f);
     }
+    updateDetailLevels(baseProjection, dt);
     renderProjection = baseProjection;
     renderProjection[2][0] += jitter.x;
     renderProjection[2][1] += jitter.y;
@@ -1564,6 +1902,7 @@ void renderScene(float dt) {
 
     updateSky(dt);
     updateLightSpaceMatrix();
+    Performance::pass(Performance::Shadows);
     renderShadowPass();
 
     const glm::vec3 eye = myCamera.getPosition();
@@ -1580,6 +1919,7 @@ void renderScene(float dt) {
                                glm::value_ptr(renderProjection * reflectedView));
             glFrontFace(GL_CW);
             glEnable(GL_CLIP_DISTANCE0);
+            Performance::pass(Performance::Planar);
             renderWorld(reflectedView, glm::vec3(mirror * glm::vec4(eye, 1.f)), currUnjitteredVP, true, 0.f);
             glDisable(GL_CLIP_DISTANCE0);
             glFrontFace(GL_CCW);
@@ -1590,6 +1930,7 @@ void renderScene(float dt) {
         }
     }
 
+    Performance::pass(Performance::World);
     renderWorld(view, eye, currUnjitteredVP, false, strength);
     renderSkybox(view);
     renderRacingLine();
@@ -1602,6 +1943,7 @@ void renderScene(float dt) {
     renderRainParticles();
 
     postProcess();
+    Performance::endScene();
     prevViewProjection = renderProjection * view;
     prevUnjitteredVP = currUnjitteredVP;
 }

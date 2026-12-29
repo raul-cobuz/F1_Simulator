@@ -21,6 +21,46 @@ Pentru un circuit nou, adaugă o intrare după modelul Silverstone în `tracks/c
 
 Simulator 3D interactiv de Formula 1 pe timp de noapte, dezvoltat în **C++17** și **OpenGL 4.1 Core Profile**, cu circuit generat pe spline-uri Catmull-Rom, adversari AI competitivi, sistem de Pit Stop cu mecanici animați și pipeline modern de iluminare și post-procesare în timp real.
 
+## Setări grafice și rezoluție
+
+În versiunea compilată din surse, deschide **Graphics...** din meniul principal, din pauză sau din panoul **H**. Alege nivelul de calitate și procentul de randare, apoi apasă **Apply**. Implicit, jocul pornește pe **High** la **100%**. Setările sunt valabile în sesiunea curentă.
+
+| Nivel | Umbre | Reflexii pe asfalt ud | Ceață | Ploaie |
+|---|---|---|---|---|
+| Low | 1024 × 1024 | Fără reflexii planare sau SSR | Dezactivată | 45% |
+| Medium | 1536 × 1536 | Planare la 1/3 pe fiecare axă | Celule de 12 px, fără raze | 70% |
+| High | 2048 × 2048 | Planare la 1/2 pe fiecare axă și SSR | Celule de 8 px, cu raze | 100% |
+
+Toate nivelurile activează TAA. Medium și High activează și SSAO și bloom. High activează și parallax. Poți regla separat efectele în panoul **H**. Dacă modifici doar **Render scale**, reglajele individuale se păstrează. Pentru a reveni la valorile presetate, selectează din nou nivelul dorit.
+
+**Render scale** variază între 50% și 100% pe fiecare axă. La 80% pe un ecran de 1280 × 800, scena se randează la 1024 × 640, iar interfața rămâne la 1280 × 800. **Native** revine la 100%. Panoul **F6** afișează ambele rezoluții.
+
+Poți alege nivelul și procentul și la lansare. Benchmark-ul include setările și dimensiunile scenei în fișierul CSV.
+
+```sh
+./opengl_app --preset medium --scale 80 --overlay
+./opengl_app --benchmark medium-80.csv --preset medium --scale 80
+```
+
+## Performanță și benchmark
+
+În versiunea compilată din surse, **F6** afișează sau ascunde panoul de performanță în meniu, pe pistă și în reluări. Poți porni aplicația cu `--overlay` sau activa opțiunea din panoul **H**. Graficul acoperă ultimele 120 de cadre măsurate. P95 indică timpul sub care se încadrează 95% dintre cadre. Pentru 60 FPS, bugetul este de 16,67 ms pe cadru.
+
+Timpul de cadru include prezentarea imaginii. Timpul CPU acoperă actualizarea și trimiterea comenzilor până la procesarea evenimentelor și prezentare. Timpii GPU sunt în milisecunde și acoperă randarea 3D, inclusiv postprocesarea. CPU și GPU pot lucra simultan. Planar include ceața din reflexie, iar Effects include cerul, ploaia și elementele transparente. Dacă driverul nu oferă temporizatoare GPU, câmpurile respective rămân goale.
+
+Scene draws numără apelurile de desenare ale scenei, inclusiv umbrele și postprocesarea. Un apel multi-draw se numără o dată. Main models și Mesh triangles numără modelele și triunghiurile trimise pentru vederea principală înainte de rezultatul testelor de ocluzie. Pinii sunt numărați separat.
+
+Pentru a compara două versiuni, rulează fiecare din terminal cu un nume de fișier nou, la aceeași rezoluție și pe același sistem.
+
+```sh
+./opengl_app --benchmark baseline.csv
+./opengl_app --benchmark candidate.csv
+```
+
+Fără nume de fișier, rezultatele se salvează în `benchmark.csv` în directorul de lansare. Programul refuză suprascrierea. **Esc** întrerupe testul. Păstrează dimensiunea ferestrei pe durata rulării.
+
+Testul parcurge trei sectoare pe fiecare circuit, pe uscat și pe ploaie, la prânz. Camera și mașinile urmează trasee fixe la pas de 1/60 s. Fiecare sector are 16 cadre de încălzire și 64 măsurate. Testul dezactivează sincronizarea verticală și exclude interfața, sunetul și simularea cursei. La finalul fiecărui scenariu, terminalul afișează FPS, mediana și P95 pentru durata cadrului și medianele CPU și GPU. CSV-ul conține un rând pentru fiecare cadru măsurat.
+
 ## Startul cursei
 
 Alege pilotul (grila completă F1 2026: 20 de piloți / 10 echipe), distanța cursei (5, 10, 20 de tururi sau distanța completă a circuitului), anvelopele de start, camera și modul de ambreiaj, apoi **START GRAND PRIX** pentru a selecta modul de alcătuire a grilei: **Basic Grid Order** (ordine implicită P1–P20), **One-Shot Qualifying** (1 tur lansat pe circuit liber, cu ceilalți 19 piloți simulați ca *ghost cars* translucide fără coliziune) sau **Knockout Qualifying Q1 / Q2 / Q3** (3 etape eliminatorii a câte 1 tur lansat, ca în Formula 1: Q1 elimină ultimele 5, Q2 elimină următoarele 5, Q3 Top 10 pentru Pole Position). Pe grilă, dozează `W` pentru a menține turația în zona optimă (9.400–11.000 RPM) pe bara LED; turația prea mică îneacă pornirea, iar turația prea mare provoacă patinaj. Cele cinci lumini roșii se aprind succesiv cu semnal sonor și se sting simultan după o pauză aleatorie. Poți lăsa ambreiajul pe automat sau poți ține `Ctrl stânga` pe grilă și să-l eliberezi după stingerea luminilor (eliberarea prematură aduce penalizare de +5s pentru *Jump Start*). `V` schimbă camera inclusiv pe grilă, `R` reia turul de calificări, iar `F2` revine la meniul de start. **Free Practice** păstrează explorarea liberă și toate modurile de cameră.
@@ -37,8 +77,11 @@ Alege pilotul (grila completă F1 2026: 20 de piloți / 10 echipe), distanța cu
   - **Sistem Pit Stop**: fiecare monopost are un garaj numerotat în ordinea intrării pe linia boxelor și patru mecanici proprii. Oprirea în boxa proprie (`< 7.5 m/s` sau `E`/`G`) activează ridicarea pe cricuri, animația celor 4 mecanici, montarea unui set nou de pneuri și resetarea uzurii. Pe uscat, **Soft** oferă cel mai bun ritm, **Medium** echilibrează ritmul și durata de viață, iar **Hard** rezistă cel mai mult. **Inter** oferă cea mai bună aderență între 10% și 60% umezeală, iar **Wet** peste 60%.
 - **Grafică și efecte în timp real**:
   - Iluminare **Blinn-Phong** cu **Forward+ tiled lighting** (127 lumini punctiforme), lumină direcțională (lună/soare) cu **Shadow Mapping PCF 3×3**, și far spot.
-  - Pipeline **HDR** cu **Bloom** (ping-pong Gaussian blur), tone mapping **ACES Filmic**, **SSR** pe asfalt umed, **TAA**, **ceață volumetrică** cu 64 de straturi, dispersie a luminii și densitate variabilă, **Motion Blur**, **Parallax Mapping**, ciclu zi–noapte, ploaie cu vânt și spray de la roți.
-  - **Frustum culling** pentru mașini, decor, sectoare de pistă și pini, calculat separat pentru camera principală, reflexii și umbre. În panoul `H`, opțiunea **Frustum culling** permite compararea numărului de triunghiuri trimise la randare. Pinii sunt numărați separat și desenați cu `glDrawElementsInstanced`.
+  - Pipeline **HDR** cu **Bloom** (filtru gaussian la jumătate din rezoluție), tone mapping **ACES Filmic**, **SSR** pe asfalt umed, **TAA**, **ceață volumetrică** cu 64 de straturi preintegrate pe celule de 8×8 pixeli, dispersie a luminii și densitate variabilă, **Motion Blur**, **Parallax Mapping**, ciclu zi–noapte, ploaie cu vânt și spray de la roți.
+  - **Frustum culling** pentru mașini, decor și sectoare de pistă, calculat separat pentru camera principală, reflexii și umbre. În panoul `H`, opțiunea **Frustum culling** permite compararea numărului de triunghiuri trimise la randare. Pinii sunt filtrați separat pentru camera principală și umbre, apoi desenați cu `glDrawElementsInstanced`. Reflexiile planare pe asfaltul ud omit pădurea de pini.
+  - **Occlusion culling** pentru mașini și echipele de mecanici aflate la peste 60 m în adâncimea vederii. Camera principală și reflexia testează separat volumele față de adâncimea decorului opac din cadrul curent. Dacă rezultatul GPU întârzie, obiectul este desenat. Panoul `H` permite dezactivarea opțiunii și afișează numărul de teste din vederea principală.
+  - **Mesh quantization** la încărcarea pe GPU. Modelele cu dimensiuni de maximum 160 m pe fiecare axă folosesc poziții și normale pe 16 biți. Coordonatele UV din intervalul [0, 1] sunt comprimate pe 16 biți, iar cele repetitive păstrează precizia originală. Modelele mai mari păstrează pozițiile și UV în virgulă mobilă și folosesc normale pe 10 biți per componentă. Indicii ocupă 16 biți pentru cel mult 65.536 de vârfuri. Formatul OBJ rămâne neschimbat.
+  - **Level of detail (LOD)** pentru pini și roți (trei niveluri), caroserii și spectatori (două niveluri). Selecția folosește dimensiunea estimată în pixeli, cu o marjă de 10% pentru a evita schimbările repetate la limită. La trecerea între niveluri vecine, modelele se schimbă treptat în 140 ms prin dithering. Spectatorii din viraje dispar gradual între 260 și 280 m. La salturi mari ale camerei, nivelul se schimbă imediat. Umbrele și reflexiile folosesc doar nivelul dominant. Panoul `H` permite dezactivarea separată a tranzițiilor (`Smooth LOD transitions`) sau a întregului sistem LOD și afișează distribuția pinilor pe niveluri.
   - Interfață de control în timp real cu **Dear ImGui** (`H`).
 
 ## Dependențe (Linux)
@@ -63,7 +106,7 @@ make run
 make clean
 ```
 
-*(Opțional, regenerarea asset-urilor 3D și a texturilor: `python3 generate_f1_scene.py && python3 generate_extra_assets.py`.)*
+*(Opțional, regenerarea asset-urilor 3D și a texturilor: `python3 generate_f1_scene.py && python3 generate_extra_assets.py && python3 generate_lod.py`.)*
 
 ## Reluări instantanee
 

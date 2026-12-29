@@ -164,9 +164,14 @@ void initModels() {
     crowdAsset = loadModel("crowd");
     pitBoxAsset = loadModel("pit_box");
     pitMechanicAsset = loadModel("pit_mechanic");
-    pineTreeAsset = loadModel("pine_tree");
+    pineTrees[0] = loadModel("pine_tree");
     pineInstances = loadPineInstances();
-    pineTreeAsset->model.SetupInstances(pineInstances);
+    pineTrees[1] = loadModel("pine_tree_medium");
+    pineTrees[2] = loadModel("pine_tree_low");
+    reducedCrowd = loadModel("crowd_lod");
+    reducedBody = loadModel("car_body_low");
+    mediumWheel = loadModel("wheel_medium");
+    lowWheel = loadModel("wheel_low");
 
     for (size_t i = 0; i < carBodies.size(); ++i) {
         carBodies[i] = loadModel(CAR_SETUPS[i].modelName);

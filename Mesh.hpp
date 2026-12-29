@@ -52,15 +52,14 @@ namespace gps {
     class Mesh {
 
     public:
-        std::vector<Vertex> vertices;
-        std::vector<GLuint> indices;
         std::vector<Texture> textures;
 
 	    Mesh(std::vector<Vertex> vertices, std::vector<GLuint> indices, std::vector<Texture> textures);
 
 	    Buffers getBuffers();
 
-	    void Draw(const gps::Shader& shader, const Frustum* frustum, CullingStats& stats);
+	    void Draw(const gps::Shader& shader, const Frustum* frustum, CullingStats& stats,
+                  const std::vector<Texture>& material);
 	    void DrawInstanced(const gps::Shader& shader, GLsizei count = -1);
 	    void SetupInstances(const std::vector<glm::mat4>& transforms);
 	    void SetInstanceBuffer(GLuint vbo);
@@ -68,6 +67,9 @@ namespace gps {
     private:
         /*  Render data  */
         Bounds bounds;
+        GLsizei indexCount = 0;
+        GLenum indexType = GL_UNSIGNED_INT;
+        glm::vec3 decodeOrigin{0.f}, decodeExtent{1.f};
         struct Chunk {
             Bounds bounds;
             GLsizei first, count;
@@ -79,8 +81,8 @@ namespace gps {
         GLsizei instanceCount = 0;
 
 	    // Initializes all the buffer objects/arrays
-	    void setupMesh();
-	    void drawInternal(const gps::Shader& shader, GLsizei count);
+	    void setupMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices);
+	    void drawInternal(const gps::Shader& shader, GLsizei count, const std::vector<Texture>& material);
 
     };
 

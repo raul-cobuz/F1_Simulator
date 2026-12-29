@@ -60,10 +60,12 @@ namespace gps {
         }
     }
     
-    void Shader::loadShader(std::string vertexShaderFileName, std::string fragmentShaderFileName) {
+    void Shader::loadShader(std::string vertexShaderFileName, std::string fragmentShaderFileName,
+                        const std::string& defines) {
 
         //read, parse and compile the vertex shader
         std::string v = readShaderFile(vertexShaderFileName);
+        if (!defines.empty()) v.insert(v.find('\n') + 1, defines + "\n");
         const GLchar* vertexShaderString = v.c_str();
         GLuint vertexShader;
         vertexShader = glCreateShader(GL_VERTEX_SHADER);
@@ -74,6 +76,7 @@ namespace gps {
         
         //read, parse and compile the vertex shader
         std::string f = readShaderFile(fragmentShaderFileName);
+        if (!defines.empty()) f.insert(f.find('\n') + 1, defines + "\n");
         const GLchar* fragmentShaderString = f.c_str();
         GLuint fragmentShader;
         fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);

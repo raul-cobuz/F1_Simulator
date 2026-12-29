@@ -1,5 +1,8 @@
 #version 410 core
 
+#ifdef LOD_FADE
+flat in float fLodFade;
+#endif
 in vec3 fPosition;
 in vec3 fNormal;
 in vec2 fTexCoords;
@@ -226,6 +229,15 @@ void main() {
         float rim = pow(1.0 - max(dot(N, V), 0.0), 2.4);
         color = mix(color, vec3(0.45, 0.80, 1.0), 0.22) + vec3(0.35, 0.75, 1.0) * rim * 0.75;
     }
+
+#ifdef LOD_FADE
+    // Stable screen-space noise splits coverage between the old and new LODs.
+    // Test after derivative-dependent texture lookups to keep mip selection valid.
+    if (fLodFade != 0.0) {
+        float noise = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        if ((noise < abs(fLodFade)) != (fLodFade > 0.0)) discard;
+    }
+#endif
 
     // Opaque HDR alpha above one marks coverage for the subsequent SSR pass.
     fColor = vec4(color, objectAlpha + planarCoverage);

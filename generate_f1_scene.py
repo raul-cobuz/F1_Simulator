@@ -1152,11 +1152,10 @@ def build_drs_flap(body_name):
     return ob
 
 
-def build_wheel(name):
+def build_wheel(name, segments=16):
     """Sculpted symmetric F1 wheel centered strictly at (0, 0, 0) for T * R_steer * R_spin.
     Includes outer tire tread, beveled shoulders, and recessed rim hubs on both sides."""
     verts, faces, uvs = [], [], []
-    segments = 16
     r_tread = 0.36
     r_shoulder = 0.335
     r_rim = 0.22

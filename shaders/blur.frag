@@ -8,12 +8,14 @@ uniform sampler2D image;
 uniform bool horizontal;
 
 void main() {
-    float weights[5] = float[](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+    // Sigma ~1.1 half-resolution pixels approximates two full-size blurs.
+    float weights[4] = float[](0.36304, 0.24015, 0.06952, 0.00881);
     vec2 texel = 1.0 / vec2(textureSize(image, 0));
-    vec2 direction = horizontal ? vec2(texel.x, 0.0) : vec2(0.0, texel.y);
+    // Horizontal input is full size. Linear filtering averages a 2x2 footprint.
+    vec2 direction = horizontal ? vec2(2.0 * texel.x, 0.0) : vec2(0.0, texel.y);
 
     vec3 result = texture(image, vTexCoord).rgb * weights[0];
-    for (int i = 1; i < 5; ++i) {
+    for (int i = 1; i < 4; ++i) {
         result += texture(image, vTexCoord + direction * float(i)).rgb * weights[i];
         result += texture(image, vTexCoord - direction * float(i)).rgb * weights[i];
     }

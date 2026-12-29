@@ -19,7 +19,8 @@ namespace gps {
 
 		void LoadModel(std::string fileName, std::string basePath = "");
 
-		void Draw(const gps::Shader& shaderProgram, const Frustum* frustum, CullingStats& stats);
+		void Draw(const gps::Shader& shaderProgram, const Frustum* frustum, CullingStats& stats,
+                  const Model3D* materialSource = nullptr);
 
 		void DrawInstanced(const gps::Shader& shaderProgram, GLsizei count = -1);
 
@@ -27,7 +28,10 @@ namespace gps {
 		void SetInstanceBuffer(GLuint vbo);
 		GLuint GetInstanceBuffer();
 
+        const Bounds& localBounds() const { return bounds; }
+
     private:
+        Bounds bounds;
 		// Component meshes - group of objects
         std::vector<gps::Mesh> meshes;
 		// Associated textures

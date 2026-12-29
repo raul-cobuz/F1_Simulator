@@ -34,7 +34,8 @@ namespace gps {
         GLint specularTextureLoc = -1;
         GLint ambientTextureLoc = -1;
 
-        void loadShader(std::string vertexShaderFileName, std::string fragmentShaderFileName);
+        void loadShader(std::string vertexShaderFileName, std::string fragmentShaderFileName,
+                        const std::string& defines = {});
         void useShaderProgram() const;
         GLint getUniformLocation(const std::string& name) const;
         bool hasTextureUniforms() const {

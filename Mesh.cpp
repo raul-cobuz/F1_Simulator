@@ -1,4 +1,6 @@
+#include "Performance.hpp"
 #include "Mesh.hpp"
+#include "MeshPacking.hpp"
 #include <algorithm>
 namespace gps {
 
@@ -22,9 +24,9 @@ namespace gps {
 	/* Mesh Constructor */
 	Mesh::Mesh(std::vector<Vertex> vertices, std::vector<GLuint> indices, std::vector<Texture> textures) {
 
-		this->vertices = vertices;
-		this->indices = indices;
-		this->textures = textures;
+        this->textures = std::move(textures);
+        indexCount = static_cast<GLsizei>(indices.size());
+        if (vertices.size() <= 65536) indexType = GL_UNSIGNED_SHORT;
 
 		for (const auto& v : vertices) bounds.include(v.Position);
 		// Adjacent triangles in the generated circuits usually share a location.
@@ -41,7 +43,7 @@ namespace gps {
 			counts.reserve(chunks.size());
 			offsets.reserve(chunks.size());
 		}
-		this->setupMesh();
+		setupMesh(vertices, indices);
 	}
 
 	Buffers Mesh::getBuffers() {
@@ -49,8 +51,9 @@ namespace gps {
 	}
 
 	/* Mesh drawing function - also applies associated textures */
-	void Mesh::Draw(const gps::Shader& shader, const Frustum* frustum, CullingStats& stats) {
-        stats.totalTriangles += indices.size() / 3;
+	void Mesh::Draw(const gps::Shader& shader, const Frustum* frustum, CullingStats& stats,
+                  const std::vector<Texture>& material) {
+        stats.totalTriangles += indexCount / 3;
         if (frustum && !frustum->intersects(bounds)) return;
         counts.clear();
         offsets.clear();
@@ -63,19 +66,19 @@ namespace gps {
                     counts.back() += chunk.count;
                 } else {
                     counts.push_back(chunk.count);
-                    offsets.push_back(reinterpret_cast<const void*>(sizeof(GLuint) * chunk.first));
+                    offsets.push_back(reinterpret_cast<const void*>((indexType == GL_UNSIGNED_SHORT ? sizeof(GLushort) : sizeof(GLuint)) * chunk.first));
                 }
                 end = chunk.first + chunk.count;
             }
             if (counts.empty()) return;
         } else {
-            stats.submittedTriangles += indices.size() / 3;
+            stats.submittedTriangles += indexCount / 3;
         }
-		drawInternal(shader, -1);
+		drawInternal(shader, -1, material);
 	}
 
 	void Mesh::DrawInstanced(const gps::Shader& shader, GLsizei count) {
-		drawInternal(shader, count < 0 ? instanceCount : count);
+		drawInternal(shader, count < 0 ? instanceCount : count, textures);
 	}
 
 	void Mesh::SetInstanceBuffer(GLuint vbo) {
@@ -110,9 +113,11 @@ namespace gps {
 		glBindVertexArray(0);
 	}
 
-	void Mesh::drawInternal(const gps::Shader& shader, GLsizei count) {
+	void Mesh::drawInternal(const gps::Shader& shader, GLsizei count, const std::vector<Texture>& material) {
 
 		shader.useShaderProgram();
+        glUniform3fv(shader.getUniformLocation("decodeOrigin"), 1, &decodeOrigin.x);
+        glUniform3fv(shader.getUniformLocation("decodeExtent"), 1, &decodeExtent.x);
 
 		const bool bindTextures = shader.hasTextureUniforms();
 		bool hasDiffuse = false;
@@ -121,9 +126,9 @@ namespace gps {
 
 		if (bindTextures) {
 			// Set textures using cached uniform locations on the shader.
-			for (GLuint i = 0; i < textures.size(); i++) {
+			for (GLuint i = 0; i < material.size(); i++) {
 				GLint loc = -1;
-				const std::string& type = this->textures[i].type;
+				const std::string& type = material[i].type;
 				if (type == "diffuseTexture") {
 					loc = shader.diffuseTextureLoc;
 					hasDiffuse = true;
@@ -139,7 +144,7 @@ namespace gps {
 				if (loc >= 0) {
 					glActiveTexture(GL_TEXTURE0 + i);
 					glUniform1i(loc, i);
-					glBindTexture(GL_TEXTURE_2D, this->textures[i].id);
+					glBindTexture(GL_TEXTURE_2D, material[i].id);
 					if (i < 32) boundMask |= (1u << i);
 				}
 			}
@@ -160,18 +165,19 @@ namespace gps {
 		}
 
 		glBindVertexArray(this->buffers.VAO);
+        Performance::draw();
 		if (count >= 0) {
-			glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)this->indices.size(), GL_UNSIGNED_INT, 0, count);
+			glDrawElementsInstanced(GL_TRIANGLES, indexCount, indexType, 0, count);
 		} else if (!counts.empty()) {
-            glMultiDrawElements(GL_TRIANGLES, counts.data(), GL_UNSIGNED_INT, offsets.data(),
+            glMultiDrawElements(GL_TRIANGLES, counts.data(), indexType, offsets.data(),
                                 static_cast<GLsizei>(counts.size()));
 		} else {
-			glDrawElements(GL_TRIANGLES, (GLsizei)this->indices.size(), GL_UNSIGNED_INT, 0);
+			glDrawElements(GL_TRIANGLES, indexCount, indexType, 0);
 		}
 		glBindVertexArray(0);
 
 		if (bindTextures) {
-			for (GLuint i = 0; i < this->textures.size(); i++) {
+			for (GLuint i = 0; i < material.size(); i++) {
 				if (i >= 32 || (boundMask & (1u << i))) {
 					glActiveTexture(GL_TEXTURE0 + i);
 					glBindTexture(GL_TEXTURE_2D, 0);
@@ -191,34 +197,51 @@ namespace gps {
 
     }
 
-	// Initializes all the buffer objects/arrays
-	void Mesh::setupMesh() {
+    void Mesh::setupMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices) {
+        glGenVertexArrays(1, &buffers.VAO);
+        glGenBuffers(1, &buffers.VBO);
+        glGenBuffers(1, &buffers.EBO);
+        buffers.instanceVBO = 0;
+        glBindVertexArray(buffers.VAO);
+        glBindBuffer(GL_ARRAY_BUFFER, buffers.VBO);
 
-		// Create buffers/arrays
-		glGenVertexArrays(1, &this->buffers.VAO);
-		glGenBuffers(1, &this->buffers.VBO);
-		glGenBuffers(1, &this->buffers.EBO);
-		this->buffers.instanceVBO = 0;
+        auto upload = [&](auto format) {
+            using Packed = decltype(format);
+            constexpr bool wide = std::is_same_v<Packed, packing::Wide>;
+            constexpr bool unitUV = std::is_same_v<Packed, packing::Compact>;
+            std::vector<Packed> data(vertices.size());
+            for (size_t i = 0; i < vertices.size(); ++i) {
+                const auto& v = vertices[i];
+                packing::encode(data[i], v.Position, v.Normal, v.TexCoords, decodeOrigin, decodeExtent);
+            }
+            glBufferData(GL_ARRAY_BUFFER, data.size() * sizeof(Packed), data.data(), GL_STATIC_DRAW);
+            glVertexAttribPointer(0, 3, wide ? GL_FLOAT : GL_UNSIGNED_SHORT, !wide, sizeof(Packed), nullptr);
+            glVertexAttribPointer(1, wide ? 4 : 3, wide ? GL_INT_2_10_10_10_REV : GL_SHORT,
+                                  GL_TRUE, sizeof(Packed), reinterpret_cast<void*>(offsetof(Packed, normal)));
+            glVertexAttribPointer(2, 2, unitUV ? GL_UNSIGNED_SHORT : GL_FLOAT, unitUV,
+                                  sizeof(Packed), reinterpret_cast<void*>(offsetof(Packed, uv)));
+        };
+        if (packing::compactPosition(bounds.high - bounds.low)) {
+            decodeOrigin = bounds.low;
+            decodeExtent = bounds.high - bounds.low;
+            const bool tiled = std::any_of(vertices.begin(), vertices.end(), [](const Vertex& v) {
+                return glm::any(glm::lessThan(v.TexCoords, glm::vec2(0))) ||
+                       glm::any(glm::greaterThan(v.TexCoords, glm::vec2(1)));
+            });
+            if (tiled) upload(packing::Tiled{});
+            else upload(packing::Compact{});
+        } else {
+            upload(packing::Wide{});
+        }
+        for (GLuint i = 0; i < 3; ++i) glEnableVertexAttribArray(i);
 
-		glBindVertexArray(this->buffers.VAO);
-		// Load data into vertex buffers
-		glBindBuffer(GL_ARRAY_BUFFER, this->buffers.VBO);
-		glBufferData(GL_ARRAY_BUFFER, this->vertices.size() * sizeof(Vertex), &this->vertices[0], GL_STATIC_DRAW);
-
-		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, this->buffers.EBO);
-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, this->indices.size() * sizeof(GLuint), &this->indices[0], GL_STATIC_DRAW);
-
-		// Set the vertex attribute pointers
-		// Vertex Positions
-		glEnableVertexAttribArray(0);
-		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (GLvoid*)0);
-		// Vertex Normals
-		glEnableVertexAttribArray(1);
-		glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (GLvoid*)offsetof(Vertex, Normal));
-		// Vertex Texture Coords
-		glEnableVertexAttribArray(2);
-		glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (GLvoid*)offsetof(Vertex, TexCoords));
-
-		glBindVertexArray(0);
-	}
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffers.EBO);
+        if (indexType == GL_UNSIGNED_SHORT) {
+            const std::vector<GLushort> small(indices.begin(), indices.end());
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, small.size() * sizeof(GLushort), small.data(), GL_STATIC_DRAW);
+        } else {
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(GLuint), indices.data(), GL_STATIC_DRAW);
+        }
+        glBindVertexArray(0);
+    }
 }

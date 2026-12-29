@@ -1,5 +1,8 @@
 #include "CarPhysics.hpp"
 #include "GameTypes.hpp"
+#include "Frustum.hpp"
+#include "LevelOfDetail.hpp"
+#include "MeshPacking.hpp"
 #include "Race.hpp"
 #include "Track.hpp"
 
@@ -27,6 +30,70 @@ void checkNear(float actual, float expected, float tolerance, const char* what) 
 } // namespace
 
 int main() {
+    // Exercise a flat mesh with a negative origin and one near-maximum span.
+    const glm::vec3 origin(-80, 2, -4), extent(160, 0, 5), vertex(1.235f, 2, .4f);
+    const glm::vec3 normal = glm::normalize(glm::vec3(-1, .2f, .8f));
+    gps::packing::Compact compact;
+    gps::packing::encode(compact, vertex, normal, {0, 1}, origin, extent);
+    for (int i = 0; i < 3; ++i) {
+        checkNear(origin[i] + extent[i] * (compact.position[i] / 65535.f), vertex[i],
+                  .00125f, "packed position error budget");
+        checkNear(compact.normal[i] / 32767.f, normal[i], .00002f, "signed normal");
+    }
+    check(compact.uv[0] == 0 && compact.uv[1] == 65535, "texture endpoints");
+    gps::packing::Tiled tiled;
+    gps::packing::encode(tiled, vertex, normal, {-2.25f, 47.f}, origin, extent);
+    check(tiled.uv[0] == -2.25f && tiled.uv[1] == 47.f, "repeating UVs preserved");
+    gps::packing::Wide wide;
+    gps::packing::encode(wide, vertex, normal, {0, 1}, origin, extent);
+    check(!gps::packing::compactPosition({2000, 1, 200}) && wide.position[0] == vertex.x,
+          "circuit geometry retains precision");
+    check(glm::length(glm::vec3(glm::unpackSnorm3x10_1x2(wide.normal)) - normal) < .002f,
+          "packed circuit normals");
+
+    // A one-metre object projects to 10 px at 100 m for a 1000 px focal length.
+    using gps::detailLevel;
+    check(detailLevel(0, 1, 1000, 10, 5, 2) == 0, "near objects regain full detail");
+    check(detailLevel(105*105, 1, 1000, 10, 5, 0) == 0 &&
+          detailLevel(105*105, 1, 1000, 10, 5, 1) == 1, "stable high/medium boundary");
+    check(detailLevel(210*210, 1, 1000, 10, 5, 1) == 1 &&
+          detailLevel(210*210, 1, 1000, 10, 5, 2) == 2, "stable medium/low boundary");
+    check(detailLevel(300*300, 1, 1000, 10, 5, 0) == 2 &&
+          detailLevel(300*300, 1, 3200, 10, 5, 2) == 0, "zoom restores distant detail");
+    check(detailLevel(300*300, 1, 1000, 10, 0, 0) == 1, "two-level crowd selection");
+
+    gps::DetailTransition fade;
+    fade.update(1, .035f, false);
+    check(fade.fading() && fade.dominant() == 0, "LOD fade starts on the original mesh");
+    checkNear(fade.progress, .25f, .001f, "time-based LOD coverage");
+    checkNear(fade.targetMask(), .25f, .001f, "coarse LOD takes low noise values");
+    fade.update(0, .007f, false);
+    checkNear(fade.targetMask(), -.20f, .001f, "reversing preserves the dither pattern");
+    check(fade.from == 1 && fade.target == 0, "LOD reversal exchanges the meshes");
+    checkNear(fade.progress, .80f, .001f, "LOD reversal keeps coverage continuous");
+    fade.update(0, .05f, false);
+    check(!fade.fading() && fade.dominant() == 0, "completed LOD draws only one mesh");
+    fade.update(2, .016f, false);
+    check(!fade.fading() && fade.dominant() == 2, "large zoom skips intermediate levels");
+    fade.update(1, .016f, true);
+    check(!fade.fading() && fade.dominant() == 1, "camera cut resets active LOD");
+
+    // Occlusion proxies must enclose every part after rotation, scaling and translation.
+    const gps::Bounds part{{-1, -2, -3}, {2, 4, 5}};
+    glm::mat4 pose(1.f);
+    pose[0] = glm::vec4(0, 0, -2, 0);
+    pose[1] = glm::vec4(0, -1, 0, 0);
+    pose[2] = glm::vec4(1, 0, 0, 0);
+    pose[3] = glm::vec4(10, 5, 1, 1);
+    gps::Bounds group;
+    group.include(part, pose);
+    check(group.low == glm::vec3(7, 1, -3) && group.high == glm::vec3(15, 7, 3),
+          "occlusion bounds transform all axes");
+    group.include(part, glm::mat4(1.f));
+    group.include(gps::Bounds{}, pose);
+    check(group.low == part.low && group.high == glm::vec3(15, 7, 5),
+          "occlusion bounds combine parts and ignore empty models");
+
     // surfaceGrip interpolates between the compound's dry and wet grip values.
     const TireCompoundInfo& soft = TIRE_COMPOUNDS[0];
     checkNear(surfaceGrip(soft, 0.0f), 1.10f, 1e-5f, "soft dry grip");

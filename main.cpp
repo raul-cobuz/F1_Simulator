@@ -1,3 +1,5 @@
+#include "Graphics.hpp"
+#include "Performance.hpp"
 #include "Game.hpp"
 
 #include "imgui.h"
@@ -67,8 +69,39 @@ void locateResources() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    bool benchmark = false;
+    fs::path report = "benchmark.csv";
+    int quality = 2, percent = 100;
+    for (int i = 1; i < argc; ++i) {
+        const std::string option = argv[i];
+        if (option == "--benchmark") {
+            benchmark = true;
+            if (i + 1 < argc && argv[i+1][0] != '-') report = argv[++i];
+        } else if (option == "--overlay") {
+            Performance::overlay = true;
+        } else if (option == "--preset" && i + 1 < argc) {
+            const std::string name = argv[++i];
+            quality = name == "low" ? 0 : name == "medium" ? 1 : name == "high" ? 2 : -1;
+            if (quality < 0) {
+                std::cerr << "Expected --preset low, medium or high\n";
+                return EXIT_FAILURE;
+            }
+        } else if (option == "--scale" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            if (value.empty() || value.size() > 3 || value.find_first_not_of("0123456789") != std::string::npos ||
+                (percent = std::stoi(value)) < 50 || percent > 100) {
+                std::cerr << "Expected --scale from 50 to 100\n";
+                return EXIT_FAILURE;
+            }
+        } else {
+            std::cerr << "Usage: opengl_app [--benchmark [file.csv]] [--overlay] [--preset low|medium|high] [--scale 50..100]\n";
+            return EXIT_FAILURE;
+        }
+    }
+    Graphics::apply(quality, percent);
     try {
+        if (benchmark) report = fs::absolute(report);
         locateResources();
         initOpenGLWindow();
         initOpenGLState();
@@ -84,6 +117,11 @@ int main() {
         glfwGetFramebufferSize(myWindow.getWindow(), &fbWidth, &fbHeight);
         initPostProcessQuad();
         createPostProcessFBOs(fbWidth, fbHeight);
+        if (benchmark) {
+            Performance::benchmark(report);
+            cleanup();
+            return EXIT_SUCCESS;
+        }
         setWindowCallbacks();
         initImGui();
         audioReady = RaceAudio::start();
@@ -106,7 +144,7 @@ int main() {
               << "U: next pit tyres | Y: box this lap / accept pit call | 6 / Backspace: refuse pit call | I: radio report\n"
               << "P: camera tour | 1/2/3: solid/wire/points | 4: flat/smooth | Z/X: scale car\n"
               << "K: floodlights | L: car spotlight | F: fog | -/=: fog density\n"
-              << "O: bloom | [ / ]: exposure | T: sky time | H: UI panel | J: live timing | F4: instant replay | N: mute audio | Esc: quit" << std::endl;
+              << "O: bloom | [ / ]: exposure | T: sky time | H: UI panel | J: live timing | F4: instant replay | F6: performance | N: mute audio | Esc: quit" << std::endl;
 
     glCheckError();
 
@@ -115,6 +153,7 @@ int main() {
     double pendingTicks = 0.0;
 
     while (!glfwWindowShouldClose(myWindow.getWindow())) {
+        Performance::beginFrame();
         float now = (float)glfwGetTime();
         deltaTime = std::min(now - lastFrameTime, 0.1f);
         lastFrameTime = now;
@@ -168,6 +207,7 @@ int main() {
             renderRaceAlertsHud();
             renderPauseMenu();
         }
+        Performance::display();
         ImGui::Render();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, fbWidth, fbHeight);
@@ -175,8 +215,10 @@ int main() {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glPolygonMode(GL_FRONT_AND_BACK, polygonMode);
 
+        Performance::endCpu();
         glfwPollEvents();
         glfwSwapBuffers(myWindow.getWindow());
+        Performance::endFrame();
 
         glCheckError();
     }

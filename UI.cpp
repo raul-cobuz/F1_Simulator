@@ -1,3 +1,5 @@
+#include "Graphics.hpp"
+#include "Performance.hpp"
 #include "Game.hpp"
 
 #include "imgui.h"
@@ -212,8 +214,9 @@ void renderLiveTiming() {
     const auto displaySize = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos(ImVec2(displaySize.x - 12.0f, 12.0f),
                             ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
+    const float overlaySpace = Performance::overlay && showUI ? 265.f : 0.f;
     ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
-                                        ImVec2(displaySize.x - 24.0f, std::max(260.0f, displaySize.y - 24.0f)));
+                                        ImVec2(displaySize.x - 24.f, std::max(140.f, displaySize.y - 24.f - overlaySpace)));
     ImGui::SetNextWindowBgAlpha(0.90f);
     ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
     if (!showUI) flags |= ImGuiWindowFlags_NoInputs;
@@ -624,6 +627,50 @@ static void renderSetupControls(GarageSetup& setup, bool parcFerme) {
                 (diffFx.tractionMult - 1.0f) * 100.0f);
 }
 
+static void graphicsSettings() {
+    static int level, percent;
+    static bool resetEffects;
+    if (ImGui::Button("Graphics...")) {
+        level = Graphics::quality;
+        percent = Graphics::scale;
+        resetEffects = false;
+        ImGui::OpenPopup("Graphics settings");
+    }
+    if (!ImGui::BeginPopup("Graphics settings")) return;
+    ImGui::TextColored(ImVec4(.31f,.92f,.77f,1), "GRAPHICS");
+    ImGui::Separator();
+    for (int i = 0; i < int(Graphics::presets.size()); ++i) {
+        if (i) ImGui::SameLine();
+        if (ImGui::RadioButton(Graphics::presets[i].name, &level, i)) resetEffects = true;
+    }
+    const auto& preset = Graphics::presets[level];
+    if (Graphics::custom() && !resetEffects) {
+        ImGui::TextDisabled("Custom effects active. Pick a preset to reset.");
+    } else {
+        ImGui::Text("Shadows %d px   Rain %d%%", preset.shadowSize, preset.rainPercent);
+        ImGui::TextDisabled("%s", level == 0 ? "Basic lighting, TAA and material detail" :
+            level == 1 ? "Adds fog, bloom, SSAO and wet reflections" :
+                         "Full reflections, light shafts and parallax");
+    }
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Render scale");
+    ImGui::SetNextItemWidth(240);
+    ImGui::SliderInt("##scale", &percent, 50, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SameLine();
+    if (ImGui::Button("Native")) percent = 100;
+    ImGui::Text("Scene %d x %d   HUD %d x %d", Graphics::scaled(fbWidth, percent),
+                Graphics::scaled(fbHeight, percent), fbWidth, fbHeight);
+    ImGui::Separator();
+    if (ImGui::Button("Apply", ImVec2(145, 26))) {
+        if (resetEffects) Graphics::apply(level, percent);
+        else Graphics::scale = percent;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(145, 26))) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void renderUI() {
     ImGuiIO& io = ImGui::GetIO();
     ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
@@ -631,6 +678,8 @@ void renderUI() {
     ImGui::Begin("Race Control", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 
     ImGui::Text("FPS: %.1f | Frame: %.2f ms", io.Framerate, 1000.0f / std::max(io.Framerate, 0.001f));
+    ImGui::SameLine();
+    graphicsSettings();
     const CarState& focusHudCar = cars[focusedCar];
     char gearBuf[16];
     if (focusHudCar.gear < 0) std::snprintf(gearBuf, sizeof(gearBuf), "R");
@@ -763,9 +812,17 @@ void renderUI() {
     ImGui::Checkbox("Moon (directional)", &moonEnabled);
     ImGui::Checkbox("Floodlights (point)", &floodlightsEnabled);
     ImGui::Checkbox("Track lights (120)", &trackLightsEnabled);
+    ImGui::Checkbox("Performance overlay (F6)", &Performance::overlay);
     ImGui::Checkbox("Frustum culling", &frustumCullingEnabled);
-    ImGui::Text("Mesh triangles (main view): %u / %u", mainViewStats.submittedTriangles, mainViewStats.totalTriangles);
+    ImGui::Checkbox("Occlusion culling", &occlusionCullingEnabled);
+    ImGui::Text("Occlusion tests (main view): %u", mainViewStats.occlusionTests);
+    ImGui::Text("Mesh triangles submitted (main view): %u / %u", mainViewStats.submittedTriangles, mainViewStats.totalTriangles);
+    ImGui::Checkbox("Level of detail", &lodEnabled);
+    if (lodEnabled) ImGui::Checkbox("Smooth LOD transitions", &smoothLod);
     ImGui::Text("Pines drawn: %d / %d", visiblePineCount, (int)pineInstances.size());
+    if (visiblePineCount)
+        ImGui::Text("Pines high / medium / low: %d / %d / %d",
+                    pineLodCounts[0], pineLodCounts[1], pineLodCounts[2]);
     ImGui::Checkbox("Car spotlight", &spotlightsEnabled);
     ImGui::Text("Rain %.0f%% | Track water %.0f%%", weather.rain * 100, trackWetness * 100);
     ImGui::Checkbox("Volumetric fog", &fogEnabled);
@@ -1043,6 +1100,8 @@ void renderGrandPrix() {
                      ImGuiWindowFlags_AlwaysAutoResize);
 
         ImGui::TextColored(ImVec4(1.0f, 0.24f, 0.20f, 1.0f), "FORMULA 1  |  2026 SEASON");
+        ImGui::SameLine();
+        graphicsSettings();
         ImGui::SetWindowFontScale(1.25f);
         const auto& catalog = circuitCatalog();
         ImGui::TextUnformatted(catalog[selectedCircuit].event.c_str());
@@ -1898,6 +1957,8 @@ void renderPauseMenu() {
                           : phase == SessionPhase::Grid       ? "STARTING GRID"
                                                               : circuitCatalog()[selectedCircuit].event.c_str();
     ImGui::TextColored(ImVec4(1.0f, 0.24f, 0.20f, 1.0f), "SESSION PAUSED  |  %s", modeTitle);
+    ImGui::SameLine();
+    graphicsSettings();
     ImGui::SetWindowFontScale(1.22f);
     ImGui::TextUnformatted("PAUSED");
     ImGui::SetWindowFontScale(1.0f);
