@@ -48,9 +48,18 @@ uniform int roughnessSurface; // -1 = matte, 0 = unmapped, 1 = asphalt, 2 = car 
 uniform sampler2D detailNormalMap;
 uniform vec3 normalDetail; // UV repeats (xy), slope strength (z)
 uniform vec3 accentColor;
+in vec3 wheelLocal;
+flat in int instanceSlot;
+uniform vec4 tyreWear;
+uniform vec4 brakeHeat;
+uniform sampler2D rubberMap;
+uniform vec2 roadUVScale;
 uniform float accentMix;
 uniform vec3 emissiveColor;
-uniform sampler2D shadowMap;
+uniform sampler2DShadow shadowMap;
+uniform int contactCount;
+uniform vec4 contactCentre[20];
+uniform vec4 contactAxis[20];
 uniform bool flatShading;
 
 uniform vec3 fogColor;
@@ -95,14 +104,35 @@ float shadowFactor(vec3 N, vec3 L) {
 
     float bias = max(0.0015 * (1.0 - dot(N, L)), 0.0004);
     vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0));
-    float shadow = 0.0;
+    // Tent filter over bilinearly interpolated depth comparisons.
+    float lit = 0.0;
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
-            float closest = texture(shadowMap, proj.xy + vec2(x, y) * texel).r;
-            shadow += proj.z - bias > closest ? 1.0 : 0.0;
+            float weight = float((2 - abs(x)) * (2 - abs(y)));
+            vec2 uv = proj.xy + vec2(x, y) * texel * 1.35;
+            lit += weight * texture(shadowMap, vec3(uv, proj.z - bias));
         }
     }
-    return shadow / 9.0;
+    return 1.0 - lit / 16.0;
+}
+
+// Soft footprints in car space, limited to road surfaces near the floor.
+float contactShadow() {
+    float shadow = 0.0;
+    for (int i = 0; i < contactCount; ++i) {
+        vec3 delta = (fPosition - contactCentre[i].xyz) * contactCentre[i].w;
+        if (dot(delta, delta) > 10.0) continue;
+        vec3 axis = contactAxis[i].xyz;
+        vec3 side = normalize(vec3(-axis.z, 0, axis.x));
+        float height = abs(dot(delta, cross(side, axis)));
+        vec2 p = abs(vec2(dot(delta, axis), dot(delta, side)));
+        vec2 body = max(p - vec2(1.47, 0.35), vec2(0)) / vec2(1.1, 0.85);
+        vec2 wheel = (p - vec2(1.5, 0.95)) / vec2(0.52, 0.34);
+        float floorMask = 0.53 * (1.0 - smoothstep(0.0, 1.0, dot(body, body)));
+        float footprint = 0.78 * (1.0 - smoothstep(0.0, 1.0, dot(wheel, wheel)));
+        shadow = max(shadow, max(floorMask, footprint) * contactAxis[i].w * (1.0 - smoothstep(0.13, 0.55, height)));
+    }
+    return shadow;
 }
 
 void main() {
@@ -148,6 +178,13 @@ void main() {
 
     vec3 albedo = texture(diffuseTexture, texCoords, textureMipBias).rgb;
     albedo *= mix(1.0, 0.82, wetness);
+    if (roadUVScale.x > 0.0 && fTexCoords.y >= 0.0 && fTexCoords.y <= 1.0) {
+        // Monaco's track mesh reverses U within each two-metre quad.
+        float u = fTexCoords.x;
+        if (roadUVScale.y > 0.0) u += (1.0 - 2.0 * fract(3.0 * u)) / 3.0;
+        float deposit = textureLod(rubberMap, vec2(fTexCoords.y, u * roadUVScale.x), 0.0).r;
+        albedo *= 1.0 - 0.42 * deposit * (1.0 - 0.65 * wetness);
+    }
     float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
     if (accentMix >= 0.0) {
         albedo = mix(albedo, accentColor * (0.35 + 0.65 * luma), accentMix);
@@ -156,6 +193,13 @@ void main() {
         albedo = mix(albedo, accentColor * (0.35 + 0.65 * luma), stripeMask * clamp(-accentMix, 0.0, 1.0));
     }
     vec3 specMask = texture(specularTexture, texCoords, textureMipBias).rgb;
+    if (accentMix < -0.9) {
+        float worn = smoothstep(0.06, 0.95, tyreWear[instanceSlot]) * smoothstep(0.295, 0.35, length(wheelLocal.xy));
+        float scratches = 0.5 + 0.5 * sin(wheelLocal.z * 280.0 + 2.0 * sin(wheelLocal.x * 17.0));
+        worn *= 1.0 - smoothstep(7.0, 24.0, distance(viewPos, fPosition));
+        albedo *= 1.0 + worn * (0.25 + 0.55 * scratches);
+        specMask *= 1.0 - 0.5 * worn;
+    }
     float shininess = mix(80.0, 220.0, wetness);
     if (roughnessSurface > 0) {
         vec2 maps = texture(roughnessMap, texCoords, textureMipBias).rg;
@@ -208,6 +252,19 @@ void main() {
 
     if (fTexCoords.x > 0.88 && fTexCoords.y > 0.88) {
         color += emissiveColor;
+    }
+
+    if (accentMix < -0.9) {
+        float r = length(wheelLocal.xy);
+        float disc = smoothstep(0.08, 0.105, r) * (1.0 - smoothstep(0.18, 0.205, r));
+        float heat = smoothstep(0.32, 1.0, brakeHeat[instanceSlot]);
+        color += disc * heat * vec3(5.5, 0.95 * heat, 0.035);
+    }
+
+    if (roadUVScale.x > 0.0) {
+        float visibility = 1.0 - contactShadow() * (1.0 - 0.3 * wetness);
+        color *= visibility;
+        fAmbient *= visibility;
     }
 
     float planarCoverage = 0.0;

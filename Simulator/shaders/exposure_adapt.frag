@@ -10,7 +10,8 @@ out float fExposure;
 // 1x1 GPU eye adaptation: reads the 1x1 mip (level 6) of the 64x64 log2-luminance pyramid
 // and smoothly adapts exposure with faster bright adaptation and slower dark adaptation.
 void main() {
-    float avgLogLuma = textureLod(lumaTexture, vec2(0.5), 6.0).r;
+    vec2 meter = textureLod(lumaTexture, vec2(0.5), 6.0).rg;
+    float avgLogLuma = meter.x / max(meter.y, 0.001);
     float avgLuma = exp2(avgLogLuma);
 
     // Key value calibrated to match natural daytime contrast (~1.0x) while lifting dark tunnels/night.

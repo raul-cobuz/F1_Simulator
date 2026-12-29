@@ -34,6 +34,9 @@ out vec4 fPrevClip;
 
 invariant gl_Position;
 
+out vec3 wheelLocal;
+flat out int instanceSlot;
+
 void main() {
     vec4 localPosition = vec4(decodeOrigin + vPosition * decodeExtent, 1.0);
     mat4 instanceMatrix = mat4(instanceRow0, instanceRow1, instanceRow2, instanceRow3);
@@ -43,6 +46,8 @@ void main() {
 #endif
     // Forest batches use the instance VBO. Small rigid groups use uniform arrays.
     int slot = useInstancing ? 0 : gl_InstanceID;
+    wheelLocal = localPosition.xyz;
+    instanceSlot = slot;
     mat4 finalModel = useInstancing ? model[0] * instanceMatrix : model[slot];
     mat4 finalPrevModel = useInstancing ? prevModel[0] * instanceMatrix : prevModel[slot];
     vec4 worldPosition = finalModel * localPosition;

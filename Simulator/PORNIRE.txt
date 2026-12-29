@@ -1,4 +1,34 @@
-Extrage dosarul Simulator și deschide opengl_app.
-Păstrează subdirectoarele lângă executabil.
-În timpul sesiunii, apasă F4 pentru Instant Replay.
-Linux x86-64, sesiune grafică și driver video cu suport pentru OpenGL 4.1.
+Simulator F1 • Linux x86-64 • OpenGL 4.1
+
+Extrage tot dosarul Simulator într-un loc în care ai drept de scriere.
+Deschide opengl_app sau rulează ./opengl_app din acest dosar. Păstrează
+subdirectoarele lângă executabil. Alege circuitul înainte de sesiune.
+
+Setări
+La prima pornire, jocul folosește valorile implicite. Graphics... → Apply
+și închiderea normală salvează preferințele în settings.json. Pentru a le
+reseta, închide jocul și redenumește fișierul.
+
+În Graphics..., Temporal Upscaling (TAAU) reconstruiește imaginea la
+rezoluția ferestrei. CAS sharpening reglează claritatea. Anisotropic
+filtering (1×–16×, în funcție de placă) păstrează detaliile asfaltului.
+F6 afișează performanța. În panoul H, Auto-exposure adaptează luminozitatea
+la ieșirea din tunel. Volumetric fog permite reglarea densității, variației
+și a scăderii cu altitudinea. Light shafts controlează razele de lumină.
+
+Comenzi
+În meniul principal sau în pauză, Controls permite alegerea modului Auto
+(Both), Keyboard sau Gamepad / Wheel. În H → Controller / Wheel poți regla
+zona moartă, curba direcției și inversarea pedalelor. Alege Auto dacă
+alternezi între tastatură și controller.
+Tastatură • W/S accelerație și frână, A/D direcție.
+Gamepad • stick stâng pentru direcție, RT/LT accelerație și frână,
+LB/RB trepte, A pentru ERS, Y pentru DRS, X pentru limitatorul de boxe.
+Volan • axa 0 pentru direcție, axele 2 și 3 pentru pedale separate.
+Verifică valorile în H înainte de start.
+
+Pe pistă
+V schimbă camera. H → Broadcast HUD afișează mini-harta în camerele
+de urmărire. La finalul sectorului, un delta negativ față de recordul
+personal indică un câștig de timp. Esc deschide pauza. F4 pornește sau
+închide Instant Replay. În Free Practice, G te duce la boxe pentru service.

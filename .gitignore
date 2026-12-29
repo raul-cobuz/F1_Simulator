@@ -9,3 +9,7 @@ imgui.ini
 
 __pycache__/
 graphify-out/
+
+settings.json
+Simulator-*.tar.gz
+Simulator-*.zip

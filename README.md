@@ -10,6 +10,8 @@ Extrage arhiva potrivită și pornește aplicația direct. Este necesar un drive
 | macOS 11+, Intel și Apple Silicon | [Simulator-macOS-Universal.zip](Simulator-macOS-Universal.zip) | `F1 Simulator.app` |
 | Linux x86-64 | [Simulator-Linux-x86_64.tar.gz](Simulator-Linux-x86_64.tar.gz) | `Simulator/opengl_app` |
 
+Pachetele Linux și Windows folosesc codul din `c6cfa1d`. [Rezultatele testelor de lansare](docs/release-c6cfa1d.md) includ configurațiile verificate și limitele testării. Pachetul macOS este dintr-o versiune anterioară.
+
 Păstrează dosarul extras complet. Pachetul macOS are semnătură ad-hoc. Dacă Gatekeeper blochează prima deschidere, urmează pașii pentru aplicații nenotarizate. [Instrucțiuni Apple](https://support.apple.com/en-us/102445)
 
 
@@ -23,19 +25,23 @@ Simulator 3D interactiv de Formula 1 pe timp de noapte, dezvoltat în **C++17** 
 
 ## Setări grafice și rezoluție
 
-În versiunea compilată din surse, deschide **Graphics...** din meniul principal, din pauză sau din panoul **H**. Alege nivelul de calitate și procentul de randare, apoi apasă **Apply**. Implicit, jocul pornește pe **High** la **100%**. Setările sunt valabile în sesiunea curentă.
+Deschide **Graphics...** din meniul principal, din pauză sau din panoul **H**. Alege nivelul de calitate și procentul de randare, apoi apasă **Apply**. Implicit, jocul pornește pe **High** la **100%**. În pachetele Linux și Windows, **Apply** și închiderea normală a jocului salvează preferințele în `settings.json`, lângă executabil. Extrage arhiva într-un dosar în care ai drept de scriere. Fișierul include grafica, sunetul, comenzile și opțiunile HUD. Pentru a reveni la valorile implicite, închide jocul și redenumește fișierul. La rularea cu parametri grafici expliciți precum `--size` sau `--preset`, jocul omite salvarea automată la ieșire.
 
 | Nivel | Umbre | Reflexii pe asfalt ud | Ceață | Ploaie |
 |---|---|---|---|---|
 | Low | 1024 × 1024 | Fără reflexii planare sau SSR | Dezactivată | 45% |
-| Medium | 1536 × 1536 | Planare la 1/3 pe fiecare axă | Celule de 12 px, fără raze | 70% |
-| High | 2048 × 2048 | Planare și SSR la 1/2 pe fiecare axă | Celule de 10 px, cu raze | 100% |
+| Medium | 1536 × 1536 | Planare la 1/3 pe fiecare axă | Celule de 14 px, fără raze | 70% |
+| High | 2048 × 2048 | Planare și SSR la 1/2 pe fiecare axă | Celule de 12 px, cu raze | 100% |
 
 Toate nivelurile activează TAA. Medium și High activează și SSAO și bloom. High activează și parallax. Poți regla separat efectele în panoul **H**. Dacă modifici doar **Render scale**, reglajele individuale se păstrează. Pentru a reveni la valorile presetate, selectează din nou nivelul dorit.
 
+**Temporal Upscaling (TAAU)** combină cadre succesive pentru a reconstrui scena la rezoluția ferestrei. La o scară sub 100%, compară imaginea cu **Legacy TAA**. **CAS sharpening** reglează claritatea între 0 și 1. Începe cu 0,55 și redu valoarea dacă apar contururi prea accentuate. **Anisotropic filtering** păstrează detaliile asfaltului privit din unghi mic. Alege între 1× (oprit) și 16×, în limita suportată de placa video.
+
+În panoul **H**, **Auto-exposure (eye adaptation)** adaptează treptat luminozitatea la intrarea și ieșirea din tunelul de la Monaco. Cu opțiunea activă, **Exposure compensation** ajustează rezultatul automat. Dezactiveaz-o pentru expunere fixă. În **Volumetric fog**, reglează densitatea, **Height falloff** pentru scăderea cu altitudinea și **Fog variation** pentru neuniformitate. **Light shafts** și **Shaft strength** controlează razele de lumină. Pentru a reduce costul GPU, încearcă Medium sau dezactivează razele.
+
 **Render scale** variază între 50% și 100% pe fiecare axă. La 80% pe un ecran de 1280 × 800, scena se randează la 1024 × 640, iar interfața rămâne la 1280 × 800. **Native** revine la 100%. Panoul **F6** afișează ambele rezoluții.
 
-În **Graphics...**, activează **Automatic resolution scaling** pentru oricare dintre cele trei presetări. Alege 30, 60, 90, 120 sau 144 FPS și limitele de scalare între 50% și 100%. Implicit, modul automat urmărește 60 FPS în intervalul 60–100%. La pornire, scalarea este manuală dacă lipsește opțiunea `--dynamic`. Ținta controlează rezoluția, fără să limiteze FPS. Sincronizarea verticală și frecvența monitorului pot limita frecvența afișată.
+În **Graphics...**, activează **Automatic resolution scaling** pentru oricare dintre cele trei presetări. Alege 30, 60, 90, 120 sau 144 FPS și limitele de scalare între 50% și 100%. Implicit, modul automat urmărește 60 FPS în intervalul 60–100%. La prima pornire, scalarea este manuală. Ulterior, jocul reia modul salvat. Opțiunea `--dynamic` activează scalarea automată la lansare. Ținta controlează rezoluția, fără să limiteze FPS. Sincronizarea verticală și frecvența monitorului pot limita frecvența afișată.
 
 **F6** afișează ținta, intervalul, rezoluția activă și durata medie filtrată pe GPU. Dacă temporizările GPU nu sunt disponibile, se folosește durata cadrului. Scena ocupă o regiune variabilă din texturile alocate la limita maximă. Istoricul TAA păstrează dimensiunile cadrului anterior, iar meniurile și HUD-ul rămân la rezoluția ferestrei.
 
@@ -48,9 +54,28 @@ Poți alege nivelul și procentul și la lansare. Benchmark-ul include setările
 ./opengl_app --benchmark adaptive.csv --preset high --dynamic --target-fps 60
 ```
 
+## Comenzi și informații pe pistă
+
+În meniul principal sau în pauză (**Esc**), alege sursa din **Controls**. **Auto (Both)** acceptă tastatura și controllerul simultan. **Keyboard** folosește doar tastatura pentru pilotaj. **Gamepad / Wheel** folosește doar dispozitivul conectat. Dacă îl deconectezi, revino la **Auto** sau **Keyboard**. În **H → Controller / Wheel** poți schimba sursa, verifica semnalele și regla zona moartă, curba direcției și inversarea pedalelor.
+
+| Acțiune | Gamepad | Volan / joystick fără profil GLFW |
+|---|---|---|
+| Direcție | Stick stâng, orizontal | Axa 0 |
+| Accelerație / frână | RT / LT | Axele 2 / 3 pentru pedale separate |
+| Treaptă inferioară / superioară | LB / RB | Butoanele 4 / 5 |
+| ERS / frână de mână sau ambreiaj la start | A / B | Butoanele 0 / 1 |
+| Limitator boxe / DRS | X / Y | Butoanele 2 / 3 |
+| Cameră / pauză | Back / Start | Butoanele 6 / 7 |
+
+Numerotarea axelor și butoanelor începe de la 0. Pe un gamepad, stânga și dreapta pe D-pad permit privirea laterală. Verifică pedalele în panoul **H** înainte de cursă, deoarece ordinea axelor poate varia între modele.
+
+În camerele de urmărire (**V**), activează **H → Broadcast HUD** pentru mini-harta circuitului. Vezi pozițiile piloților, sectoarele, zona DRS și sectoarele sub steag galben. La sfârșitul unui sector, diferența **vs PB** compară timpul cu propriul record anterior. O valoare negativă indică timp câștigat. Mov indică recordul sesiunii, verde un record personal și galben un sector mai lent.
+
+**Dry Clear** menține pista uscată. **Dynamic Weather** începe pe uscat și trece treptat la ploaie. În sesiune, deschide **H → Weather Director / Forecast** pentru a regla viteza schimbărilor sau a selecta manual ploaia.
+
 ## Performanță și benchmark
 
-În versiunea compilată din surse, **F6** afișează sau ascunde panoul de performanță în meniu, pe pistă și în reluări. Poți porni aplicația cu `--overlay` sau activa opțiunea din panoul **H**. Graficul acoperă ultimele 120 de cadre măsurate. P95 indică timpul sub care se încadrează 95% dintre cadre. Pentru 60 FPS, bugetul este de 16,67 ms pe cadru.
+**F6** afișează sau ascunde panoul de performanță în meniu, pe pistă și în reluări. Poți porni aplicația cu `--overlay` sau activa opțiunea din panoul **H**. Graficul acoperă ultimele 120 de cadre măsurate. P95 indică timpul sub care se încadrează 95% dintre cadre. Pentru 60 FPS, bugetul este de 16,67 ms pe cadru.
 
 Timpul de cadru include prezentarea imaginii. Timpul CPU acoperă actualizarea și trimiterea comenzilor până la procesarea evenimentelor și prezentare. Timpii GPU sunt în milisecunde și acoperă randarea 3D, inclusiv postprocesarea. CPU și GPU pot lucra simultan. Planar include ceața din reflexie, iar Effects include cerul, ploaia și elementele transparente. Dacă driverul nu oferă temporizatoare GPU, câmpurile respective rămân goale.
 
@@ -80,10 +105,10 @@ Alege pilotul (grila completă F1 2026: 20 de piloți / 10 echipe), distanța cu
 - **Moduri de simulare și cameră**:
   - **Free Cam**, **Chase**, **Cockpit** și **T-Cam** (`V`), **Drive Mode** (`C`) cu fizică de accelerație/frânare/drift la `120 Hz` și **Presentation Tour** (`P`).
   - **Adversari AI**: viteză competitivă (`88–94%` din viteza maximă a jucătorului), anticiparea virajelor prin *lookahead* multi-punct, aspirație (*slipstream*), depășiri pe culoare libere și slider live **AI Pace** (`0.75x–1.30x`).
-  - **Sistem Pit Stop**: fiecare monopost are un garaj numerotat în ordinea intrării pe linia boxelor și patru mecanici proprii. Oprirea în boxa proprie (`< 7.5 m/s` sau `E`/`G`) activează ridicarea pe cricuri, animația celor 4 mecanici, montarea unui set nou de pneuri și resetarea uzurii. Pe uscat, **Soft** oferă cel mai bun ritm, **Medium** echilibrează ritmul și durata de viață, iar **Hard** rezistă cel mai mult. **Inter** oferă cea mai bună aderență între 10% și 60% umezeală, iar **Wet** peste 60%.
+  - **Sistem Pit Stop**: fiecare monopost are un garaj numerotat în ordinea intrării pe linia boxelor și patru mecanici proprii. Oprirea în boxa proprie (sub 7,5 m/s) activează ridicarea pe cricuri, animația celor 4 mecanici, montarea unui set nou de pneuri și resetarea uzurii. Pe uscat, **Soft** oferă cel mai bun ritm, **Medium** echilibrează ritmul și durata de viață, iar **Hard** rezistă cel mai mult. **Inter** oferă cea mai bună aderență între 10% și 60% umezeală, iar **Wet** peste 60%.
 - **Grafică și efecte în timp real**:
   - Iluminare **Blinn-Phong** cu **Forward+ tiled lighting** (127 lumini punctiforme), lumină direcțională (lună/soare) cu **Shadow Mapping PCF 3×3**, și far spot.
-  - Pipeline **HDR** cu **Bloom** (filtru gaussian la jumătate din rezoluție), tone mapping **ACES Filmic**, **SSR** pe asfalt umed, **TAA**, **ceață volumetrică** cu 64 de straturi preintegrate pe celule de 10×10 pixeli (High) sau 12×12 (Medium) și 32 de straturi pe celule de 16×16 în reflexiile plane, dispersie a luminii și densitate variabilă, **Motion Blur**, **Parallax Mapping**, ciclu zi–noapte, ploaie cu vânt și spray de la roți.
+  - Pipeline **HDR** cu **Bloom** (filtru gaussian la jumătate din rezoluție), tone mapping **ACES Filmic**, **SSR** pe asfalt umed, **TAA**, **ceață volumetrică** cu 32 de straturi preintegrate pe celule de 12×12 pixeli (High) sau 14×14 (Medium) și celule de 16×16 în reflexiile plane, dispersie a luminii și densitate variabilă, **Motion Blur**, **Parallax Mapping**, ciclu zi–noapte, ploaie cu vânt și spray de la roți.
   - **Frustum culling** pentru mașini, decor și sectoare de pistă, calculat separat pentru camera principală, reflexii și umbre. În panoul `H`, opțiunea **Frustum culling** permite compararea numărului de triunghiuri trimise la randare. Pinii sunt filtrați separat pentru camera principală și umbre, apoi desenați cu `glDrawElementsInstanced`. Reflexiile planare pe asfaltul ud omit pădurea de pini.
   - **Gruparea geometriei** reutilizează vârfurile OBJ cu aceeași poziție, normală și coordonate UV. Geometria extinsă este împărțită în celule de 32 m și trimisă prin multi-draw după testul de vizibilitate. Obiectele statice sunt ordonate după proprietățile materialelor. Roțile cu detalii medii sau reduse și mecanicii sunt desenate în grupuri de până la patru instanțe, cu transformări curente și anterioare separate.
   - **Occlusion culling** pentru mașini și echipele de mecanici aflate la peste 60 m în adâncimea vederii. Camera principală și reflexia testează separat volumele față de adâncimea decorului opac din cadrul curent. Dacă rezultatul GPU întârzie, obiectul este desenat. Panoul `H` permite dezactivarea opțiunii și afișează numărul de teste din vederea principală.
@@ -116,6 +141,10 @@ make clean
 
 *(Opțional, regenerarea asset-urilor 3D și a texturilor: `python3 generate_f1_scene.py && python3 generate_extra_assets.py && python3 generate_lod.py`.)*
 
+### Pregătirea arhivelor Linux și Windows
+
+După compilarea ambelor versiuni, verifică executabilele `Simulator/opengl_app` (Linux, cu bibliotecile din `$ORIGIN/lib`) și `opengl_app.exe` (Windows x64, în rădăcina proiectului). Din rădăcina depozitului, rulează `python3 scripts/package_release.py`. Scriptul împachetează executabilele existente și folosește resursele urmărite de Git din `Simulator/` și sursele shaderelor din `shaders/`. Fișierele personale `settings.json` și `imgui.ini` sunt excluse. Extrage fiecare arhivă într-un dosar gol și testează prima pornire înainte de distribuire.
+
 ## Reluări instantanee
 
 Apasă **F4** în timpul unei sesiuni sau alege **Instant Replay** din meniul de pauză. Reluarea acoperă până la 12 secunde și urmărește monopostul selectat. Camerele fixe de pe marginea pistei se schimbă automat, inclusiv în tunelul de la Monaco.
@@ -131,7 +160,7 @@ Folosește **Space** pentru pauză, **← / →** pentru a sări câte două sec
 | `←` / `→` | Ține apăsat pentru privire laterală în Cockpit sau T-Cam |
 | `V` / `P` | `V` parcurge **Chase → Cockpit → T-Cam → Free**. În Drive ciclul revine la Chase. `P` comută Presentation Tour |
 | `B` / `R` | Schimbă monopostul focalizat / resetează mașina pe pistă |
-| `E` / `G` | Declanșează **Pit Stop** în zona boxelor / trimite mașina direct în Pit Box |
+| `E` / `G` | **E** pornește service-ul la boxa proprie sub 7,5 m/s. **G** trimite mașina direct în Pit Box doar în Free Practice |
 | `Space` | Pauză / reluare mașini |
 | `H` / `Tab` | Afișează / ascunde panoul de control ImGui / capturează-eliberează cursorul |
 | `U` / `Y` | Selectează următorul compus / confirmă sau anulează **Box This Lap**. Selectorul **Next Pit Tyre Compound** permite alegerea directă, inclusiv a compusului curent |
