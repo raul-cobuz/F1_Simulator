@@ -1,4 +1,5 @@
 #include "Model3D.hpp"
+#include "Graphics.hpp"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -289,10 +290,22 @@ namespace gps {
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		Graphics::applyAnisotropy(textureID);
 		glBindTexture(GL_TEXTURE_2D, 0);
 
 		stbi_image_free(image_data);
 		return textureID;
+	}
+
+	void Model3D::ApplyAnisotropy(float level) {
+#ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#endif
+		for (const auto& tex : loadedTextures) {
+			if (!tex.id) continue;
+			glBindTexture(GL_TEXTURE_2D, tex.id);
+			glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, level);
+		}
 	}
 
 	Model3D::~Model3D() {

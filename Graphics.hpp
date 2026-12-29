@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 
 namespace Graphics {
 struct Preset {
@@ -13,14 +14,15 @@ struct Preset {
 
 inline constexpr std::array<Preset, 3> presets{{
     {"Low",    1024, 4, 16,  45, false, false, false, false, false, false, false, 0.f},
-    {"Medium", 1536, 3, 12,  70, true,  false, true,  false, true,  true,  false, .2f},
-    {"High",   2048, 2, 10, 100, true,  true,  true,  true,  true,  true,  true,  .4f}
+    {"Medium", 1536, 3, 14,  70, true,  false, true,  false, true,  true,  false, .2f},
+    {"High",   2048, 2, 12, 100, true,  true,  true,  true,  true,  true,  true,  .4f}
 }};
 inline int quality = 2;
 inline int scale = 100;
 enum class Upscaler { TAA, Temporal };
 inline Upscaler upscaler = Upscaler::Temporal;
 inline float sharpening = 0.55f;
+inline int anisotropy = 8;
 inline int windowWidth = 1280, windowHeight = 800;
 inline bool borderlessWindow = false;
 inline constexpr std::array<int, 5> targets{30, 60, 90, 120, 144};
@@ -109,4 +111,9 @@ inline int fogGrid(int pixels, bool mirror = false) {
 
 void apply(int level, int percent);
 bool custom();
+float maxAnisotropy();
+void applyAnisotropy(unsigned textureId);
+void refreshAnisotropy();
+bool loadSettings(const std::filesystem::path& path = "settings.json");
+bool saveSettings(const std::filesystem::path& path = "settings.json");
 }

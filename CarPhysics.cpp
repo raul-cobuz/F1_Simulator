@@ -833,9 +833,13 @@ void updateManualCar(CarState& state, float dt) {
     float brakeMassScale = glm::mix(1.0f, massFactor, 0.75f);
     float cornerMassScale = glm::mix(1.0f, massFactor, 0.70f);
 
-    bool wDown = pressedKeys[GLFW_KEY_W];
-    bool sDown = pressedKeys[GLFW_KEY_S];
-    bool handbrake = pressedKeys[GLFW_KEY_LEFT_SHIFT] || pressedKeys[GLFW_KEY_RIGHT_SHIFT];
+    const bool allowKb = gamepad.useKeyboard();
+    const bool allowGp = gamepad.useGamepad();
+    float throttleInput = std::max((allowKb && pressedKeys[GLFW_KEY_W]) ? 1.0f : 0.0f, allowGp ? gamepad.throttle : 0.0f);
+    float brakeInput = std::max((allowKb && pressedKeys[GLFW_KEY_S]) ? 1.0f : 0.0f, allowGp ? gamepad.brake : 0.0f);
+    bool wDown = throttleInput > 0.02f;
+    bool sDown = brakeInput > 0.02f;
+    bool handbrake = (allowKb && (pressedKeys[GLFW_KEY_LEFT_SHIFT] || pressedKeys[GLFW_KEY_RIGHT_SHIFT])) || (allowGp && gamepad.handbrake);
     bool pitLane = isInsidePitLane(currentPos);
     float pitApproachDistance = lapLength > 0.0f
         ? static_cast<float>(forwardLapGap(state.timing.splineT, nearestSplineDistance({-138.0f, 0.0f, 40.0f}) / lapLength) * lapLength)
@@ -852,7 +856,9 @@ void updateManualCar(CarState& state, float dt) {
     maxDriveSpeed *= engineFx.topSpeedMult;
     if (state.rules.drsActive) maxDriveSpeed /= std::sqrt(DRS_DRAG_FACTOR);
     if (hasPuncture(state)) maxDriveSpeed = std::min(maxDriveSpeed, 18.f);
-    float steerInput = (pressedKeys[GLFW_KEY_A] ? 1.0f : 0.0f) - (pressedKeys[GLFW_KEY_D] ? 1.0f : 0.0f);
+    float kbSteer = allowKb ? ((pressedKeys[GLFW_KEY_A] ? 1.0f : 0.0f) - (pressedKeys[GLFW_KEY_D] ? 1.0f : 0.0f)) : 0.0f;
+    float gpSteer = allowGp ? gamepad.steer : 0.0f;
+    float steerInput = std::abs(gpSteer) > 1e-4f ? gpSteer : kbSteer;
 
     glm::vec3 oldForward(std::cos(state.yaw), 0.0f, -std::sin(state.yaw));
     glm::vec3 oldRight(std::sin(state.yaw), 0.0f, std::cos(state.yaw));
@@ -900,7 +906,8 @@ void updateManualCar(CarState& state, float dt) {
     }
 
     bool hasFuel = state.fuelKg > 0.0f;
-    float boost = deploymentFraction(state, pressedKeys[GLFW_KEY_LEFT_ALT] && wDown && !sDown &&
+    bool ersPressed = (allowKb && pressedKeys[GLFW_KEY_LEFT_ALT]) || (allowGp && gamepad.ersBoost);
+    float boost = deploymentFraction(state, ersPressed && wDown && !sDown &&
         !handbrake && !pitLane && !isYellow(state) && state.gear >= 1 && hasFuel &&
         forwardSpeed >= 0.0f && forwardSpeed < maxDriveSpeed, dt);
 
@@ -933,10 +940,10 @@ void updateManualCar(CarState& state, float dt) {
             float extraSpin = launchProgress < 1.0f ? launchWheelspin * (1.0f - launchProgress) : 0.0f;
             bool shiftCut = state.shiftTimer > 0.0f;
             float engineAccel = (!shiftCut && hasFuel && forwardSpeed < maxDriveSpeed)
-                ? gearWheelAccel(state.gear, state.rpm) * launch * massFactor * engineFx.powerMult : 0.0f;
+                ? gearWheelAccel(state.gear, state.rpm) * throttleInput * launch * massFactor * engineFx.powerMult : 0.0f;
             float ersAccel = (!shiftCut && hasFuel) ? ERS_ACCEL * boost * massFactor : 0.0f;
             float requested = engineAccel + ersAccel;
-            appliedThrottle = (!shiftCut && hasFuel) ? 1.0f : 0.0f;
+            appliedThrottle = (!shiftCut && hasFuel) ? throttleInput : 0.0f;
             float tcStrength = tractionControl == TractionControl::Full ? 1.0f
                              : tractionControl == TractionControl::Medium ? 0.62f : 0.0f;
             float applied = glm::mix(requested, std::min(requested, driveCapacity), tcStrength);
@@ -950,12 +957,13 @@ void updateManualCar(CarState& state, float dt) {
         state.reverseHoldTime = 0.0f;
     } else if (sDown && !wDown) {
         if (forwardSpeed > 0.3f) {
-            float overload = glm::clamp((DRIVE_BRAKE - brakeCapacity) / (0.62f * DRIVE_BRAKE), 0.0f, 1.0f);
+            float requestedBrake = DRIVE_BRAKE * brakeInput;
+            float overload = glm::clamp((requestedBrake - brakeCapacity) / (0.62f * DRIVE_BRAKE), 0.0f, 1.0f);
             float rawLock = absEnabled ? 0.0f : overload * glm::smoothstep(1.0f, 5.0f, forwardSpeed);
             frontLock = glm::clamp(rawLock * brakeFx.frontLockScale, 0.0f, 1.0f);
             rearLock = std::max(rearLock, glm::clamp(0.78f * rawLock * brakeFx.rearLockScale, 0.0f, 1.0f));
             float lockLoss = std::max(frontLock, 0.85f * rearLock);
-            float deceleration = std::min(DRIVE_BRAKE * brakeMassScale, brakeCapacity) * (1.0f - 0.30f * lockLoss);
+            float deceleration = std::min(requestedBrake * brakeMassScale, brakeCapacity) * (1.0f - 0.30f * lockLoss);
             forwardSpeed = std::max(0.0f, forwardSpeed - deceleration * dt);
             state.reverseArmed = false;
             state.reverseHoldTime = 0.0f;

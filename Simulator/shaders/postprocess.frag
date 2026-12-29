@@ -11,7 +11,9 @@ out vec4 fColor;
 uniform sampler2D sceneTexture;
 uniform sampler2D bloomTexture;
 uniform sampler2D velocityTexture;
+uniform sampler2D exposureTexture;
 uniform float exposure;
+uniform float autoExposure;
 uniform float bloomStrength;
 uniform float motionBlur;
 
@@ -66,6 +68,7 @@ void main() {
     if (bloomStrength > 0.0001) {
         hdr += texture(bloomTexture, sampleUV(vTexCoord, (activeSize + 1) / 2, textureSize(bloomTexture, 0))).rgb * bloomStrength;
     }
-    vec3 mapped = pow(acesToneMap(hdr * exposure), vec3(1.0 / 2.2));
+    float effectiveExposure = exposure * (autoExposure > 0.5 ? texelFetch(exposureTexture, ivec2(0), 0).r : 1.0);
+    vec3 mapped = pow(acesToneMap(hdr * effectiveExposure), vec3(1.0 / 2.2));
     fColor = vec4(mapped, 1.0);
 }

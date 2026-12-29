@@ -165,26 +165,27 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
         return;
     }
 
-    if (driveMode && key == GLFW_KEY_Q) {
+    if (driveMode && gamepad.useKeyboard() && key == GLFW_KEY_Q) {
         RaceRules& rules = cars[focusedCar].rules;
         bool braking = pressedKeys[GLFW_KEY_S] || pressedKeys[GLFW_KEY_LEFT_SHIFT] ||
-                       pressedKeys[GLFW_KEY_RIGHT_SHIFT];
+                       pressedKeys[GLFW_KEY_RIGHT_SHIFT] ||
+                       (gamepad.useGamepad() && (gamepad.brake > 0.05f || gamepad.handbrake));
         rules.drsActive = !rules.drsActive && rules.drsAvailable && !braking;
         return;
     }
 
-    if (driveMode && key == GLFW_KEY_M) {
+    if (driveMode && gamepad.useKeyboard() && key == GLFW_KEY_M) {
         RaceRules& rules = cars[focusedCar].rules;
         rules.pitLimiter = !rules.pitLimiter;
         return;
     }
 
-    if (driveMode && (key == GLFW_KEY_UP || key == GLFW_KEY_PERIOD)) {
+    if (driveMode && gamepad.useKeyboard() && (key == GLFW_KEY_UP || key == GLFW_KEY_PERIOD)) {
         requestUpshift(cars[focusedCar]);
         return;
     }
 
-    if (driveMode && (key == GLFW_KEY_DOWN || key == GLFW_KEY_COMMA)) {
+    if (driveMode && gamepad.useKeyboard() && (key == GLFW_KEY_DOWN || key == GLFW_KEY_COMMA)) {
         requestDownshift(cars[focusedCar]);
         return;
     }
@@ -394,6 +395,117 @@ void moveCameraStep(gps::MOVE_DIRECTION direction, float distance) {
     myCamera.setPosition(resolved);
 }
 
+void pollGamepadInput() {
+    static std::array<unsigned char, GLFW_GAMEPAD_BUTTON_LAST + 1> prevButtons{};
+    static bool hadConnection = false;
+
+    int found = -1;
+    for (int id = GLFW_JOYSTICK_1; id <= GLFW_JOYSTICK_LAST; ++id) {
+        if (glfwJoystickPresent(id) == GLFW_TRUE) {
+            found = id;
+            break;
+        }
+    }
+    if (found < 0) {
+        gamepad.connected = false;
+        gamepad.isGamepad = false;
+        gamepad.joystickId = -1;
+        gamepad.name.clear();
+        gamepad.steer = gamepad.throttle = gamepad.brake = gamepad.glance = 0.0f;
+        gamepad.handbrake = gamepad.ersBoost = gamepad.clutch = false;
+        if (hadConnection) prevButtons.fill(0);
+        hadConnection = false;
+        return;
+    }
+
+    gamepad.connected = true;
+    gamepad.joystickId = found;
+    gamepad.isGamepad = glfwJoystickIsGamepad(found) == GLFW_TRUE;
+    const char* joyName = gamepad.isGamepad ? glfwGetGamepadName(found) : glfwGetJoystickName(found);
+    gamepad.name = joyName ? joyName : "Controller";
+
+    if (!gamepad.useGamepad()) {
+        gamepad.steer = gamepad.throttle = gamepad.brake = gamepad.glance = 0.0f;
+        gamepad.handbrake = gamepad.ersBoost = gamepad.clutch = false;
+        if (hadConnection) prevButtons.fill(0);
+        hadConnection = false;
+        return;
+    }
+
+    std::array<unsigned char, GLFW_GAMEPAD_BUTTON_LAST + 1> currButtons{};
+    GLFWgamepadstate state{};
+    if (gamepad.isGamepad && glfwGetGamepadState(found, &state) == GLFW_TRUE) {
+        gamepad.steer = -GamepadState::shapeAxis(state.axes[GLFW_GAMEPAD_AXIS_LEFT_X], gamepad.deadzone, gamepad.linearity);
+        float rt = state.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER];
+        float lt = state.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER];
+        if (gamepad.invertPedals) { rt = -rt; lt = -lt; }
+        gamepad.throttle = GamepadState::normalizeTrigger(rt, 0.04f);
+        gamepad.brake = GamepadState::normalizeTrigger(lt, 0.04f);
+        gamepad.ersBoost = state.buttons[GLFW_GAMEPAD_BUTTON_A] == GLFW_PRESS;
+        gamepad.handbrake = state.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS;
+        gamepad.clutch = state.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS;
+        gamepad.glance = (state.buttons[GLFW_GAMEPAD_BUTTON_DPAD_RIGHT] == GLFW_PRESS ? 1.f : 0.f)
+                       - (state.buttons[GLFW_GAMEPAD_BUTTON_DPAD_LEFT] == GLFW_PRESS ? 1.f : 0.f);
+        for (size_t i = 0; i < currButtons.size(); ++i) currButtons[i] = state.buttons[i];
+    } else {
+        // Raw steering wheel / non-mapped joystick fallback.
+        gamepad.isGamepad = false;
+        int axisCount = 0;
+        const float* axes = glfwGetJoystickAxes(found, &axisCount);
+        gamepad.steer = (axes && axisCount >= 1)
+            ? -GamepadState::shapeAxis(axes[0], gamepad.deadzone, gamepad.linearity) : 0.0f;
+        float rawThr = (axes && axisCount >= 3) ? axes[2] : (axes && axisCount >= 2 ? -axes[1] : -1.0f);
+        float rawBrk = (axes && axisCount >= 4) ? axes[3] : (axes && axisCount >= 2 ? axes[1] : -1.0f);
+        if (gamepad.invertPedals) { rawThr = -rawThr; rawBrk = -rawBrk; }
+        gamepad.throttle = GamepadState::normalizeTrigger(rawThr, 0.04f);
+        gamepad.brake = GamepadState::normalizeTrigger(rawBrk, 0.04f);
+        int btnCount = 0;
+        const unsigned char* btns = glfwGetJoystickButtons(found, &btnCount);
+        auto btn = [&](int idx) { return btns && idx < btnCount && btns[idx] == GLFW_PRESS; };
+        gamepad.ersBoost = btn(0);
+        gamepad.handbrake = btn(1);
+        gamepad.clutch = btn(1);
+        gamepad.glance = 0.0f;
+        if (btn(4)) currButtons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = GLFW_PRESS;
+        if (btn(5)) currButtons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = GLFW_PRESS;
+        if (btn(2)) currButtons[GLFW_GAMEPAD_BUTTON_X] = GLFW_PRESS;
+        if (btn(3)) currButtons[GLFW_GAMEPAD_BUTTON_Y] = GLFW_PRESS;
+        if (btn(6)) currButtons[GLFW_GAMEPAD_BUTTON_BACK] = GLFW_PRESS;
+        if (btn(7)) currButtons[GLFW_GAMEPAD_BUTTON_START] = GLFW_PRESS;
+    }
+
+    auto justPressed = [&](int b) {
+        return hadConnection && currButtons[b] == GLFW_PRESS && prevButtons[b] != GLFW_PRESS;
+    };
+
+    if (!Replay::active() && !pauseMenuOpen && driveMode) {
+        if (justPressed(GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER)) requestUpshift(cars[focusedCar]);
+        if (justPressed(GLFW_GAMEPAD_BUTTON_LEFT_BUMPER)) requestDownshift(cars[focusedCar]);
+        if (justPressed(GLFW_GAMEPAD_BUTTON_Y)) {
+            RaceRules& rules = cars[focusedCar].rules;
+            bool braking = (gamepad.useKeyboard() && (pressedKeys[GLFW_KEY_S] ||
+                           pressedKeys[GLFW_KEY_LEFT_SHIFT] || pressedKeys[GLFW_KEY_RIGHT_SHIFT])) ||
+                           gamepad.brake > 0.05f || gamepad.handbrake;
+            rules.drsActive = !rules.drsActive && rules.drsAvailable && !braking;
+        }
+        if (justPressed(GLFW_GAMEPAD_BUTTON_X)) {
+            cars[focusedCar].rules.pitLimiter = !cars[focusedCar].rules.pitLimiter;
+        }
+    }
+    if (!Replay::active() && justPressed(GLFW_GAMEPAD_BUTTON_BACK) &&
+        (phase == SessionPhase::Racing || phase == SessionPhase::Practice ||
+         phase == SessionPhase::Qualifying || phase == SessionPhase::Grid)) {
+        cycleFollowView();
+    }
+    if (!Replay::active() && justPressed(GLFW_GAMEPAD_BUTTON_START) &&
+        (phase == SessionPhase::Racing || phase == SessionPhase::Practice || phase == SessionPhase::Qualifying)) {
+        setPauseMenuOpen(!pauseMenuOpen);
+    }
+
+    prevButtons = currButtons;
+    hadConnection = true;
+}
+
 void processMovement(float dt) {
     if (driveMode || onboard() || showUI) return;
 
@@ -482,7 +594,10 @@ void updateOnboardCamera(float dt) {
     head.accel = glm::mix(head.accel, glm::clamp(acceleration / 18.f, -1.f, 1.f), blend);
     head.speedFraction = glm::mix(head.speedFraction, glm::clamp(speed / DRIVE_MAX_SPEED, 0.f, 1.f), blend);
     head.steer = glm::mix(head.steer, glm::clamp(car.steerAngle * 2.f, -1.f, 1.f), blend);
-    float glance = float(pressedKeys[GLFW_KEY_RIGHT]) - float(pressedKeys[GLFW_KEY_LEFT]);
+    const float kbGlance = gamepad.useKeyboard()
+        ? float(pressedKeys[GLFW_KEY_RIGHT]) - float(pressedKeys[GLFW_KEY_LEFT]) : 0.0f;
+    const float gpGlance = gamepad.useGamepad() ? gamepad.glance : 0.0f;
+    float glance = glm::clamp(kbGlance + gpGlance, -1.f, 1.f);
     head.glance = glm::mix(head.glance, glance, 1.f - std::exp(-12.f * dt));
     head.vibrationPhase = std::fmod(head.vibrationPhase + dt * 68.f, 6.2831853f);
     // Model space is +X forward, +Y up, +Z right. The interpolated body
@@ -617,7 +732,9 @@ void updateRaceAudio(float dt) {
         frame.freeRevs = gridRevs;
         frame.rpm = ENGINE_IDLE_RPM + (ENGINE_REDLINE_RPM - ENGINE_IDLE_RPM) * gridRevs;
         frame.gear = cars[focusedCar].gear;
-        frame.throttle = pressedKeys[GLFW_KEY_W] ? 1.f : 0.f;
+        const float kbThr = (gamepad.useKeyboard() && pressedKeys[GLFW_KEY_W]) ? 1.f : 0.f;
+        const float gpThr = gamepad.useGamepad() ? gamepad.throttle : 0.f;
+        frame.throttle = std::max(kbThr, gpThr);
     }
     if (replay ? !Replay::playing() :
         (pauseMenuOpen || phase == SessionPhase::Menu || phase == SessionPhase::Garage || phase == SessionPhase::RaceSetup ||

@@ -40,19 +40,13 @@ float phase(float cosine, float g) {
     return (1.0 - g * g) / (12.56637 * q * sqrt(q));
 }
 
-float visibility(vec3 p) {
-    vec4 clip = lightSpaceMatrix * vec4(p, 1.0);
-    vec3 uvz = 0.5 + 0.5 * clip.xyz / clip.w;
+float visibility(vec3 shadowOrigin, vec3 shadowDir, float dist) {
+    vec3 uvz = shadowOrigin + shadowDir * dist;
     vec3 border = min(uvz, 1.0 - uvz);
     float fade = smoothstep(0.0, 0.04, min(border.x, min(border.y, border.z)));
     if (fade <= 0.0) return 1.0;
-    vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0));
-    float lit = 0.0;
-    for (int i = 0; i < 4; ++i) {
-        vec2 offset = vec2(i & 1, i >> 1) - 0.5;
-        lit += step(uvz.z - 0.0007, textureLod(shadowMap, uvz.xy + offset * texel, 0.0).r);
-    }
-    return mix(1.0, lit * 0.25, fade);
+    float lit = step(uvz.z - 0.0007, textureLod(shadowMap, uvz.xy, 0.0).r);
+    return mix(1.0, lit, fade);
 }
 
 vec3 localLights(vec3 p, vec3 ray, int index, uint mask) {
@@ -73,27 +67,40 @@ vec3 localLights(vec3 p, vec3 ray, int index, uint mask) {
     }
     if (all(equal(spotLightColor, vec3(0.0)))) return sum;
     vec3 toSpot = spotLightPos - p;
-    float d = max(length(toSpot), 0.001);
+    float d2 = dot(toSpot, toSpot);
+    if (d2 > 32400.0) return sum;
+    float d = sqrt(max(d2, 1e-6));
     float cone = smoothstep(spotOuterCos, spotInnerCos, dot(-toSpot / d, spotLightDirection));
+    if (cone <= 0.0) return sum;
     sum += spotLightColor * cone * phase(dot(ray, toSpot) / d, 0.3)
-         / (1.0 + 0.02 * d + 0.002 * d * d);
+         / (1.0 + 0.02 * d + 0.002 * d2);
     return sum;
 }
 
-vec4 lightMedium(vec3 ray, float distanceAlongRay, vec3 sun, int tile, uint mask) {
+vec4 lightMedium(vec3 ray, float distanceAlongRay, vec3 sun, bool hasSun,
+                 vec3 shadowOrigin, vec3 shadowDir, int tile, uint mask) {
     vec3 p = cameraPos + ray * distanceAlongRay;
+    float baseExt = density * exp(-max(p.y, 0.0) * heightFalloff);
+    vec3 illumination = 0.78 * fogColor + 0.12 * ambientColor;
+    if (baseExt < 1e-6) {
+        return vec4(illumination, 0.0);
+    }
 
     // World-space noise drifts independently of the camera.
     float patches = 1.0;
     if (variation > 0.0) {
-        vec3 coord = (p - vec3(55.0, 0.0, 24.0) * drift) / vec3(560.0, 230.0, 560.0);
-        float noise = 0.7 * texture(noiseVolume, coord).r + 0.3 * texture(noiseVolume, coord * 3.2).r;
+        vec3 coord = (p - vec3(55.0, 0.0, 24.0) * drift) * vec3(1.0 / 560.0, 1.0 / 230.0, 1.0 / 560.0);
+        float noise = textureLod(noiseVolume, coord, 0.0).r;
+        if (distanceAlongRay < 140.0) {
+            float detail = textureLod(noiseVolume, coord * 3.2, 0.0).r;
+            float w = 0.3 * (1.0 - smoothstep(90.0, 140.0, distanceAlongRay));
+            noise = mix(noise, detail, w);
+        }
         patches = mix(1.0, smoothstep(0.15, 0.85, noise) * 2.0, variation);
     }
-    float extinction = density * patches * exp(-max(p.y, 0.0) * heightFalloff);
-    vec3 illumination = 0.78 * fogColor + 0.12 * ambientColor;
+    float extinction = baseExt * patches;
     if (shaftStrength > 0.0 && extinction > 1e-7) {
-        vec3 directional = any(greaterThan(sun, vec3(0.0))) ? sun * visibility(p) : vec3(0.0);
+        vec3 directional = hasSun ? sun * visibility(shadowOrigin, shadowDir, distanceAlongRay) : vec3(0.0);
         illumination += shaftStrength * (directional + localLights(p, ray, tile, mask));
     }
     return vec4(illumination, extinction);
@@ -113,21 +120,38 @@ void main() {
     int stride = tileGrid.x * tileGrid.y;
     uint mask = 0u;
     vec3 sun = vec3(0.0);
+    bool hasSun = false;
+    vec3 shadowOrigin = vec3(0.0);
+    vec3 shadowDir = vec3(0.0);
     if (shaftStrength > 0.0) {
         // The first plane holds surface counts. The remaining planes hold fog masks.
         int offset = index + (1 + row * bandsPerRow) * stride;
         mask = uint(texelFetch(tileCounts, offset).r);
         if (bandsPerRow == 2) mask |= uint(texelFetch(tileCounts, offset + stride).r);
         sun = dirLightColor * phase(dot(ray, -dirLightDirection), 0.52);
+        hasSun = any(greaterThan(sun, vec3(0.0)));
+        if (hasSun) {
+            shadowOrigin = 0.5 + 0.5 * (lightSpaceMatrix * vec4(cameraPos, 1.0)).xyz;
+            shadowDir = 0.5 * (lightSpaceMatrix * vec4(ray, 0.0)).xyz;
+        }
     }
+
+    // Static per-cell interleaved gradient noise breaks up slice-stepping without flicker.
+    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
 
     // Geometric spacing, with an exact restart at every row boundary.
     float edge = 4.0 * exp2(float(row * bandsPerRow));
     float ratio = exp2(float(bandsPerRow) / 8.0);
-    float midpoint = sqrt(ratio);
+    float samplePos = mix(1.0, ratio, 0.25 + 0.5 * ign);
+    float spanFactor = ratio - 1.0;
     for (int i = 0; i < 8; ++i) {
-        vec4 medium = lightMedium(ray, edge * midpoint - 4.0, sun, index, mask);
-        float through = exp(-medium.a * edge * (ratio - 1.0));
+        float dist = edge * samplePos - 4.0;
+        vec4 medium = lightMedium(ray, dist, sun, hasSun, shadowOrigin, shadowDir, index, mask);
+        if (medium.a <= 0.0 && ray.y >= 0.0) {
+            for (int j = i; j < 8; ++j) integrated[j] = sum;
+            break;
+        }
+        float through = exp(-medium.a * edge * spanFactor);
         sum.rgb += sum.a * (1.0 - through) * medium.rgb;
         sum.a *= through;
         integrated[i] = sum;

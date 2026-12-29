@@ -74,7 +74,14 @@ int main(int argc, char** argv) {
     bool capture = false;
     fs::path report = "benchmark.csv";
     fs::path captureDir;
+    bool hasQuality = false, hasPercent = false, hasUpscaler = false, hasSharpening = false;
+    bool hasSize = false, hasZPrepass = false, hasDynamic = false;
+    bool hasMinScale = false, hasMaxScale = false, hasTargetFps = false;
     int quality = 2, percent = 100;
+    Graphics::Upscaler cliUpscaler = Graphics::Upscaler::Temporal;
+    float cliSharpening = 0.55f;
+    int cliWinW = 1280, cliWinH = 800;
+    bool cliZPrepass = true;
     Graphics::Scaling scaling;
     for (int i = 1; i < argc; ++i) {
         const std::string option = argv[i];
@@ -93,19 +100,22 @@ int main(int argc, char** argv) {
                 std::cerr << "Expected --preset low, medium or high\n";
                 return EXIT_FAILURE;
             }
+            hasQuality = true;
         } else if (option == "--upscaler" && i + 1 < argc) {
             const std::string name = argv[++i];
-            if (name == "temporal") Graphics::upscaler = Graphics::Upscaler::Temporal;
-            else if (name == "taa") Graphics::upscaler = Graphics::Upscaler::TAA;
+            if (name == "temporal") cliUpscaler = Graphics::Upscaler::Temporal;
+            else if (name == "taa") cliUpscaler = Graphics::Upscaler::TAA;
             else {
                 std::cerr << "Expected --upscaler temporal or taa\n";
                 return EXIT_FAILURE;
             }
+            hasUpscaler = true;
         } else if (option == "--sharpening" && i + 1 < argc) {
             try {
                 const float value = std::stof(argv[++i]);
                 if (!std::isfinite(value) || value < 0.f || value > 1.f) throw std::out_of_range("range");
-                Graphics::sharpening = value;
+                cliSharpening = value;
+                hasSharpening = true;
             } catch (...) {
                 std::cerr << "Expected --sharpening from 0.0 to 1.0\n";
                 return EXIT_FAILURE;
@@ -121,22 +131,25 @@ int main(int argc, char** argv) {
                 const int w = std::stoi(value.substr(0, sep));
                 const int h = std::stoi(value.substr(sep + 1));
                 if (w < 320 || h < 200 || w > 7680 || h > 4320) throw std::out_of_range("range");
-                Graphics::windowWidth = w;
-                Graphics::windowHeight = h;
+                cliWinW = w;
+                cliWinH = h;
+                hasSize = true;
             } catch (...) {
                 std::cerr << "Expected --size WxH (e.g. 1920x1080)\n";
                 return EXIT_FAILURE;
             }
         } else if (option == "--zprepass" && i + 1 < argc) {
             const std::string value = argv[++i];
-            if (value == "1" || value == "on" || value == "true") zPrepassEnabled = true;
-            else if (value == "0" || value == "off" || value == "false") zPrepassEnabled = false;
+            if (value == "1" || value == "on" || value == "true") cliZPrepass = true;
+            else if (value == "0" || value == "off" || value == "false") cliZPrepass = false;
             else {
                 std::cerr << "Expected --zprepass 0|1\n";
                 return EXIT_FAILURE;
             }
+            hasZPrepass = true;
         } else if (option == "--dynamic") {
             scaling.automatic = true;
+            hasDynamic = true;
         } else if ((option == "--scale" || option == "--min-scale" || option == "--max-scale" ||
                     option == "--target-fps") && i + 1 < argc) {
             const std::string value = argv[++i];
@@ -148,14 +161,22 @@ int main(int argc, char** argv) {
                     return EXIT_FAILURE;
                 }
                 scaling.target = n;
+                hasTargetFps = true;
             } else if (n < 50 || n > 100) {
                 std::cerr << "Expected scale from 50 to 100\n";
                 return EXIT_FAILURE;
-            } else if (option == "--scale") percent = n;
-            else if (option == "--min-scale") scaling.minimum = n;
-            else scaling.maximum = n;
+            } else if (option == "--scale") {
+                percent = n;
+                hasPercent = true;
+            } else if (option == "--min-scale") {
+                scaling.minimum = n;
+                hasMinScale = true;
+            } else {
+                scaling.maximum = n;
+                hasMaxScale = true;
+            }
         } else {
-            std::cerr << "Usage: opengl_app [--benchmark [file.csv]] [--capture dir] [--overlay] [--size WxH] [--preset low|medium|high] [--scale 50..100] [--dynamic] [--target-fps 30|60|90|120|144] [--min-scale N] [--max-scale N] [--upscaler temporal|taa] [--sharpening 0.0..1.0]\n";
+            std::cerr << "Usage: opengl_app [--benchmark [file.csv]] [--capture dir] [--overlay] [--size WxH] [--preset low|medium|high] [--scale 50..100] [--dynamic] [--target-fps 30|60|90|120|144] [--min-scale N] [--max-scale N] [--upscaler temporal|taa] [--sharpening 0.0..1.0] [--zprepass 0|1]\n";
             return EXIT_FAILURE;
         }
     }
@@ -163,13 +184,29 @@ int main(int argc, char** argv) {
         std::cerr << "Minimum scale exceeds maximum scale\n";
         return EXIT_FAILURE;
     }
+    const bool hasCliGraphicsOverride = hasQuality || hasPercent || hasUpscaler || hasSharpening ||
+        hasSize || hasZPrepass || hasDynamic || hasMinScale || hasMaxScale || hasTargetFps;
     if (benchmark || capture) Graphics::borderlessWindow = true;
-    Graphics::apply(quality, percent);
-    Graphics::configure(scaling, percent);
     try {
         if (benchmark) report = fs::absolute(report);
         if (capture) captureDir = fs::absolute(captureDir);
         locateResources();
+        const bool loaded = (!benchmark && !capture) ? Graphics::loadSettings() : false;
+        if (hasQuality) Graphics::apply(quality, hasPercent ? percent : Graphics::manualScale);
+        else if (!loaded) Graphics::apply(quality, percent);
+        Graphics::Scaling finalScaling = Graphics::scaling;
+        if (hasDynamic) finalScaling.automatic = true;
+        if (hasMinScale) finalScaling.minimum = scaling.minimum;
+        if (hasMaxScale) finalScaling.maximum = std::max(finalScaling.minimum, scaling.maximum);
+        if (hasTargetFps) finalScaling.target = scaling.target;
+        Graphics::configure(finalScaling, hasPercent ? percent : Graphics::manualScale);
+        if (hasUpscaler) Graphics::upscaler = cliUpscaler;
+        if (hasSharpening) Graphics::sharpening = cliSharpening;
+        if (hasSize) {
+            Graphics::windowWidth = cliWinW;
+            Graphics::windowHeight = cliWinH;
+        }
+        if (hasZPrepass) zPrepassEnabled = cliZPrepass;
         initOpenGLWindow();
         initOpenGLState();
         initShaders();
@@ -226,6 +263,7 @@ int main(int argc, char** argv) {
 
     while (!glfwWindowShouldClose(myWindow.getWindow())) {
         Performance::beginFrame();
+        pollGamepadInput();
         float now = (float)glfwGetTime();
         deltaTime = std::min(now - lastFrameTime, 0.1f);
         lastFrameTime = now;
@@ -295,6 +333,7 @@ int main(int argc, char** argv) {
         glCheckError();
     }
 
+    if (!hasCliGraphicsOverride) Graphics::saveSettings();
     cleanup();
 
     return EXIT_SUCCESS;

@@ -683,6 +683,10 @@ void sessionTick() {
         }
         return;
     }
+    const bool allowKb = gamepad.useKeyboard();
+    const bool allowGp = gamepad.useGamepad();
+    const bool clutchInput = (allowKb && pressedKeys[GLFW_KEY_LEFT_CONTROL]) || (allowGp && gamepad.clutch);
+    const float throttleInput = std::max((allowKb && pressedKeys[GLFW_KEY_W]) ? 1.0f : 0.0f, allowGp ? gamepad.throttle : 0.0f);
     if (phase == SessionPhase::Grid) {
         startClock += FIXED_DT;
         int lit = std::clamp(static_cast<int>(startClock), 0, 5);
@@ -691,8 +695,8 @@ void sessionTick() {
             startBeepHz = 523.0f;
             ++startBeepSeq;
         }
-        if (pressedKeys[GLFW_KEY_LEFT_CONTROL]) clutchArmed = true;
-        if (clutchArmed && !pressedKeys[GLFW_KEY_LEFT_CONTROL] && startClock >= 1.0f &&
+        if (clutchInput) clutchArmed = true;
+        if (clutchArmed && !clutchInput && startClock >= 1.0f &&
             startClock < lightsOutAt && !jumpStartPenalty) {
             jumpStartPenalty = true;
             addRacePenalty(cars[focusedCar], RacePenalty::JumpStart);
@@ -700,28 +704,28 @@ void sessionTick() {
         }
     }
     if (phase == SessionPhase::Grid || clutchHeld) {
-        float target = pressedKeys[GLFW_KEY_W] ? 1.0f : 0.0f;
+        float target = throttleInput;
         gridRevs += (target - gridRevs) * (1.0f - std::exp(-FIXED_DT * (target > 0.5f ? 3.1f : 1.9f)));
-        cars[focusedCar].gear = (pressedKeys[GLFW_KEY_LEFT_CONTROL] || clutchHeld) ? 1 : 0;
+        cars[focusedCar].gear = (clutchInput || clutchHeld) ? 1 : 0;
         cars[focusedCar].rpm = ENGINE_IDLE_RPM + (ENGINE_REDLINE_RPM - ENGINE_IDLE_RPM) * gridRevs;
         if (phase == SessionPhase::Grid && startClock >= lightsOutAt) {
             litStartLights = 0;
             startBeepHz = 1046.0f;
             ++startBeepSeq;
-            clutchHeld = pressedKeys[GLFW_KEY_LEFT_CONTROL];
+            clutchHeld = clutchInput;
             cars[focusedCar].gear = 1;
             phase = SessionPhase::Racing;
-            if (!clutchHeld && (pressedKeys[GLFW_KEY_W] || !manualClutchMode)) {
+            if (!clutchHeld && (throttleInput > 0.15f || !manualClutchMode)) {
                 evaluateLaunch(gridRevs, 0.0);
             }
-        } else if (clutchHeld && !pressedKeys[GLFW_KEY_LEFT_CONTROL]) {
+        } else if (clutchHeld && !clutchInput) {
             clutchHeld = false;
             cars[focusedCar].gear = 1;
             evaluateLaunch(gridRevs, raceTime-control.restartTime);
         }
         if (phase == SessionPhase::Grid) return;
     }
-    if (phase == SessionPhase::Racing && !clutchHeld && !launchEvaluated && pressedKeys[GLFW_KEY_W]) {
+    if (phase == SessionPhase::Racing && !clutchHeld && !launchEvaluated && throttleInput > 0.15f) {
         evaluateLaunch(gridRevs, raceTime-control.restartTime);
     }
     snapshotCars();

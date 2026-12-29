@@ -300,6 +300,7 @@ void initRoughnessMap() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glGenerateMipmap(GL_TEXTURE_2D);
+    Graphics::applyAnisotropy(roughnessMap);
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
@@ -327,6 +328,7 @@ void initDetailNormalMap() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glGenerateMipmap(GL_TEXTURE_2D);
+    Graphics::applyAnisotropy(detailNormalMap);
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
@@ -836,7 +838,8 @@ gps::Shader occlusionShader;
 using QuerySet = std::array<GLuint, CAR_COUNT + TEAM_COUNT>;
 QuerySet occlusionQueries[2]{}; // main and planar views
 GLuint occlusionVAO = 0;
-GLuint fogRows[2] = {}, fogRowFBO[8] = {};
+GLuint fogRows[2] = {}, fogRowFBO[4] = {};
+int fogAtlasWidth = 1, fogAtlasHeight = 1;
 GLuint fogResolveFBO = 0, fogNoise = 0;
 GLuint reflectionFBO = 0, reflectionTex = 0, reflectionDepth = 0;
 GLuint ambientTex = 0, aoFBO = 0, aoTex = 0, aoResolveFBO = 0;
@@ -908,7 +911,7 @@ static int capacityScale() {
 void destroyPostProcessFBOs() {
     if (reflectionFBO) { glDeleteFramebuffers(1, &reflectionFBO); reflectionFBO = 0; }
     if (reflectionTex) { glDeleteTextures(1, &reflectionTex); reflectionTex = 0; }
-    glDeleteFramebuffers(8, fogRowFBO);
+    glDeleteFramebuffers(4, fogRowFBO);
     glDeleteTextures(2, fogRows);
     for (auto& fbo : fogRowFBO) fbo = 0;
     for (auto& tex : fogRows) tex = 0;
@@ -1105,22 +1108,24 @@ void createPostProcessFBOs(int nativeWidth, int nativeHeight) {
     makePrepAttachment(taauPrepBoxMaxTex, GL_COLOR_ATTACHMENT1);
     glDrawBuffers(2, opaqueTargets);
     checkFramebufferComplete("taauPrepFBO");
-    // 64 logarithmic distance slices in eight rows of eight layers, cell size depends on the preset.
+    // 32 logarithmic distance slices in four rows of eight layers, cell size depends on the preset.
     const int volWidth = Graphics::fogGrid(width);
     const int volHeight = Graphics::fogGrid(height);
+    fogAtlasWidth = volWidth;
+    fogAtlasHeight = volHeight;
     // GL 4.1 supports eight draw buffers. Alternate atlas rows between two
-    // arrays so each pass can read its predecessor without framebuffer feedback.
+    // 16-layer arrays so each pass can read its predecessor without framebuffer feedback.
     glGenTextures(2, fogRows);
     for (GLuint tex : fogRows) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, tex);
-        glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA16F, volWidth, volHeight, 32,
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA16F, volWidth, volHeight, 16,
                      0, GL_RGBA, GL_FLOAT, nullptr);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     }
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-    glGenFramebuffers(8, fogRowFBO);
-    for (int row = 0; row < 8; ++row) {
+    glGenFramebuffers(4, fogRowFBO);
+    for (int row = 0; row < 4; ++row) {
         glBindFramebuffer(GL_FRAMEBUFFER, fogRowFBO[row]);
         GLenum targets[8];
         for (int i = 0; i < 8; ++i) {
@@ -1208,8 +1213,8 @@ static void renderFog(const glm::mat4& invVP, const glm::vec3& eye, GLuint color
     const int width = mirror ? Graphics::reflection(Graphics::width) : Graphics::width;
     const int height = mirror ? Graphics::reflection(Graphics::height) : Graphics::height;
     const int gridX = Graphics::fogGrid(width, mirror), gridY = Graphics::fogGrid(height, mirror);
-    // Each mirror row spans two bands, preserving the same 1020 m far edge.
-    const int bandsPerRow = mirror ? 2 : 1;
+    // Each row spans two bands (4 rows = 32 logarithmic slices to 1020 m).
+    const int bandsPerRow = 2;
     glDisable(GL_DEPTH_TEST);
     glViewport(0, 0, gridX, gridY);
     auto& shader = volumetricShader;
@@ -1242,14 +1247,21 @@ static void renderFog(const glm::mat4& invVP, const glm::vec3& eye, GLuint color
     // Keep depth detached while sampling it. Preserve HDR alpha (planar coverage).
     glBindFramebuffer(GL_FRAMEBUFFER, fogResolveFBO);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, mirror ? 0 : hdrBrightTex, 0);
-    glDrawBuffers(mirror ? 1 : 2, opaqueTargets);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, 0, 0);
+    glDrawBuffers(1, opaqueTargets);
     glViewport(0, 0, width, height);
     auto& resolve = fogResolveShader;
     resolve.useShaderProgram();
     glUniform2i(resolve.getUniformLocation("grid"), gridX, gridY);
+    glUniform2f(resolve.getUniformLocation("invAtlasSize"),
+                1.0f / float(std::max(fogAtlasWidth, 1)), 1.0f / float(std::max(fogAtlasHeight, 1)));
     glUniform1i(resolve.getUniformLocation("bandsPerRow"), bandsPerRow);
     glUniformMatrix4fv(resolve.getUniformLocation("invViewProjection"), 1, GL_FALSE, glm::value_ptr(invVP));
+    glUniform4f(resolve.getUniformLocation("projUnproject"),
+                1.0f / renderProjection[0][0], 1.0f / renderProjection[1][1],
+                renderProjection[2][0] / renderProjection[0][0], renderProjection[2][1] / renderProjection[1][1]);
+    glUniform2f(resolve.getUniformLocation("depthParams"),
+                renderProjection[3][2], renderProjection[2][2]);
     glUniform3fv(resolve.getUniformLocation("cameraPos"), 1, glm::value_ptr(eye));
     glUniform4fv(resolve.getUniformLocation("mirrorPlane"), 1, glm::value_ptr(mirrorPlane));
     glActiveTexture(GL_TEXTURE1);

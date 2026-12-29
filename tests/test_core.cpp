@@ -1,4 +1,5 @@
 #include "CarPhysics.hpp"
+#include "GameState.hpp"
 #include "GameTypes.hpp"
 #include "Frustum.hpp"
 #include "LevelOfDetail.hpp"
@@ -83,6 +84,58 @@ int main() {
     check(Graphics::textureMipBias(1152, 1920, Graphics::Upscaler::Temporal) < -0.5f &&
           Graphics::textureMipBias(1152, 1920, Graphics::Upscaler::Temporal) > -1.0f,
           "temporal upscaling applies conservative negative mip bias");
+
+    // Persistent settings round-trip via JSON.
+    const std::filesystem::path tmpSettings = std::filesystem::temp_directory_path() / "f1sim_test_settings.json";
+    std::filesystem::remove(tmpSettings);
+    Graphics::apply(1, 75);
+    Graphics::configure({true, 65, 95, 90}, 75);
+    Graphics::upscaler = Graphics::Upscaler::TAA;
+    Graphics::sharpening = 0.35f;
+    Graphics::anisotropy = 16;
+    autoExposureEnabled = false;
+    zPrepassEnabled = false;
+    audioMix.master = 0.42f;
+    gearboxMode = GearboxMode::Manual;
+    check(Graphics::saveSettings(tmpSettings), "saveSettings writes JSON file");
+    Graphics::apply(2, 100);
+    Graphics::configure({false, 60, 100, 60}, 100);
+    Graphics::upscaler = Graphics::Upscaler::Temporal;
+    Graphics::sharpening = 0.55f;
+    Graphics::anisotropy = 4;
+    autoExposureEnabled = true;
+    zPrepassEnabled = true;
+    audioMix.master = 1.0f;
+    gearboxMode = GearboxMode::Automatic;
+    check(Graphics::loadSettings(tmpSettings), "loadSettings reads JSON file");
+    check(Graphics::quality == 1 && Graphics::manualScale == 75, "restored quality and scale");
+    check(Graphics::scaling.automatic && Graphics::scaling.minimum == 65 &&
+          Graphics::scaling.maximum == 95 && Graphics::scaling.target == 90,
+          "restored dynamic scaling config");
+    check(Graphics::upscaler == Graphics::Upscaler::TAA, "restored upscaler");
+    checkNear(Graphics::sharpening, 0.35f, 1e-5f, "restored CAS sharpening");
+    check(Graphics::anisotropy == 16, "restored anisotropy");
+    check(!autoExposureEnabled, "restored autoExposureEnabled");
+    check(!zPrepassEnabled, "restored zPrepassEnabled");
+    checkNear(audioMix.master, 0.42f, 1e-5f, "restored audioMix.master");
+    check(gearboxMode == GearboxMode::Manual, "restored gearboxMode");
+    std::filesystem::remove(tmpSettings);
+    Graphics::apply(2, 100);
+    Graphics::configure({}, 100);
+    Graphics::upscaler = Graphics::Upscaler::Temporal;
+    Graphics::sharpening = 0.55f;
+    Graphics::anisotropy = 8;
+    autoExposureEnabled = true;
+    zPrepassEnabled = true;
+
+    // Gamepad/wheel axis shaping and trigger normalization.
+    checkNear(GamepadState::shapeAxis(0.05f, 0.08f, 1.5f), 0.0f, 1e-6f, "deadzone zeros small stick drift");
+    checkNear(GamepadState::shapeAxis(1.0f, 0.08f, 1.5f), 1.0f, 1e-6f, "full right stick hits +1");
+    checkNear(GamepadState::shapeAxis(-1.0f, 0.08f, 1.5f), -1.0f, 1e-6f, "full left stick hits -1");
+    check(GamepadState::shapeAxis(0.54f, 0.08f, 2.0f) < GamepadState::shapeAxis(0.54f, 0.08f, 1.0f),
+          "higher steering curve softens center sensitivity");
+    checkNear(GamepadState::normalizeTrigger(-1.0f, 0.04f), 0.0f, 1e-6f, "released trigger is 0");
+    checkNear(GamepadState::normalizeTrigger(1.0f, 0.04f), 1.0f, 1e-6f, "full trigger is 1");
 
     // Exercise a flat mesh with a negative origin and one near-maximum span.
     const glm::vec3 origin(-80, 2, -4), extent(160, 0, 5), vertex(1.235f, 2, .4f);
@@ -218,6 +271,16 @@ int main() {
     pitCar.pitRoute = PitRoute::Racing;
     pitCar.pitStopActive = true;
     check(isPitting(pitCar), "car in a pit stop is pitting");
+
+    // GamepadState input source selection gates keyboard vs gamepad/wheel cleanly.
+    GamepadState gp;
+    check(gp.useKeyboard() && gp.useGamepad(), "Auto mode accepts both keyboard and gamepad");
+    gp.source = GamepadState::InputSource::Keyboard;
+    check(gp.useKeyboard() && !gp.useGamepad(), "Keyboard mode ignores gamepad input");
+    gp.source = GamepadState::InputSource::Gamepad;
+    check(!gp.useKeyboard() && gp.useGamepad(), "Gamepad mode ignores keyboard driving input");
+    checkNear(GamepadState::shapeAxis(0.05f, 0.08f, 1.45f), 0.0f, 1e-6f, "deadzone zeroes small stick noise");
+    checkNear(GamepadState::normalizeTrigger(1.0f, 0.04f), 1.0f, 1e-5f, "full trigger normalizes to 1");
 
     if (failures == 0) {
         std::printf("All core unit tests passed.\n");

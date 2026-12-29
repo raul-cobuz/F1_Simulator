@@ -236,6 +236,7 @@ GLint rainParticleViewProjectionLoc = -1;
 std::mt19937 rng(2024);
 std::uniform_real_distribution<float> random01(0.0f, 1.0f);
 
+GamepadState gamepad;
 GLboolean pressedKeys[1024];
 float lastFrameTime = 0.0f;
 float deltaTime = 0.0f;
@@ -267,6 +268,7 @@ GLenum polygonMode = GL_FILL;
 bool showUI = true;
 bool pauseMenuOpen = false;
 bool showLiveTiming = true;
+bool showBroadcastHud = true;
 bool absEnabled = true;
 TractionControl tractionControl = TractionControl::Medium;
 GearboxMode gearboxMode = GearboxMode::Automatic;

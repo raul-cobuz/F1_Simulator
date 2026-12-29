@@ -29,6 +29,7 @@ namespace gps {
 		void SetupInstances(const std::vector<glm::mat4>& transforms);
 		void SetInstanceBuffer(GLuint vbo);
 		GLuint GetInstanceBuffer();
+		void ApplyAnisotropy(float level);
 
         unsigned triangles() const {
             unsigned total = 0;

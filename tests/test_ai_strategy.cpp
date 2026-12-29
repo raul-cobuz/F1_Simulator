@@ -6,6 +6,101 @@ static void check(bool result, const char* message) {
     if (!result) { std::cerr << message << '\n'; std::exit(1); }
 }
 
+static void setupDuel(int circuit, float start, float speed, float gap, float separation) {
+    selectedCircuit = circuit;
+    loadSceneCoords();
+    buildPath();
+    cars = {};
+    initCars();
+    control = {};
+    control.flag = ControlFlag::Green;
+    phase = SessionPhase::Racing;
+    carsMoving = true;
+    raceTime = 80;
+    raceLaps = 10;
+    winnerTime = NO_TIME;
+    for (int i = 0; i < CAR_COUNT; ++i) {
+        auto& car = cars[i];
+        car.retired = i >= 2;
+        if (car.retired) continue;
+        car.manual = false;
+        car.distance = start + i * gap;
+        car.aiLane = (i ? .5f : -.5f) * separation;
+        car.speed = speed;
+        car.fuelKg = 20;
+        car.timing.completedLaps = 2;
+        car.strategy.nextMistakeCheck = 1000;
+        car.timing.splineT = car.distance / lapLength;
+    }
+    updateCars(0);
+}
+
+static void advanceDuel() {
+    updateCars(FIXED_DT);
+    for (int i = 0; i < 2; ++i) cars[i].timing.splineT = cars[i].distance / lapLength;
+    raceTime += FIXED_DT;
+}
+
+static void testWheelToWheel() {
+    // Rettifilo changes direction twice. The Grand Hotel hairpin has a
+    // sustained tight radius. Start level, then half a car ahead and behind.
+    for (int circuit : {0, 2}) {
+        for (float gap : {0.f, 2.f, -2.f}) {
+            setupDuel(circuit, circuit ? 1218.f : 505.f, circuit ? 27.f : 80.f, gap, 3.8f);
+            const float exit = circuit ? 1300.f : 690.f;
+            int alongside = 0;
+            for (int tick = 0; tick < 1500 && cars[0].distance < exit; ++tick) {
+                advanceDuel();
+                for (int i = 0; i < 2; ++i) {
+                    check(std::abs(cars[i].laneNudge) < .001f, "contact during two-wide turn");
+                    check(std::abs(cars[i].aiLane) <= trackHalfWidth - 1.5f, "forced off track");
+                }
+                if (std::abs(cars[1].distance - cars[0].distance) < 5.f) {
+                    ++alongside;
+                    check(cars[1].aiLane - cars[0].aiLane > 2.95f, "squeezed rival at apex");
+                }
+            }
+            check(alongside > 100 && cars[0].distance >= exit, "duel failed to progress");
+        }
+    }
+
+    // A player holds the outside around the hairpin, then tightens the line.
+    setupDuel(2, 1246.f, 19.f, 0.f, 4.f);
+    auto& player = cars[1];
+    player.manual = true;
+    for (int tick = 0; tick < 180; ++tick) {
+        const float lane = 2.f - std::min(1.f, tick / 120.f);
+        glm::vec3 forward;
+        player.distance = cars[0].distance;
+        player.timing.splineT = player.distance / lapLength;
+        player.pose[3] = glm::vec4(lanePoint(player.distance, lane, &forward), 1.f);
+        player.velocity = cars[0].speed * forward;
+        advanceDuel();
+        check(lane - cars[0].aiLane > 2.95f, "AI cut across player at hairpin");
+    }
+
+    setupDuel(0, 150.f, 65.f, 17.f, 0.f);
+    cars[0].speed = 77.f;
+    cars[0].cruiseSpeed = 85.f;
+    cars[1].cruiseSpeed = 65.f;
+    for (int tick = 0; tick < 360; ++tick) {
+        advanceDuel();
+        check(std::abs(cars[0].laneNudge) < .001f, "contact on straight pass");
+    }
+    check(cars[0].distance > cars[1].distance + 6.f, "faster car unable to complete clear pass");
+
+    setupDuel(0, 551.f, 75.f, 12.f, 0.f);
+    auto& defender = cars[1];
+    defender.defendTarget = 0;
+    defender.defendTimer = 2.f;
+    defender.defendLane = 2.75f;
+    defender.laneVelocity = 1.8f;
+    advanceDuel();
+    check(defender.brakeTelemetry > 0.f && std::abs(defender.aiLane) < .001f,
+          "defender moved across attacker under braking");
+    check(cars[0].overtakeTimer == 0.f, "started late dive at chicane entry");
+}
+
 int main() {
     loadSceneCoords();
     buildPath();
@@ -203,5 +298,6 @@ int main() {
           "AI gives wheel-to-wheel space when side-by-side");
 
     applyAiDifficulty(AiDifficulty::Professional);
+    testWheelToWheel();
     return 0;
 }

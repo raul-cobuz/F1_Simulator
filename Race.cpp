@@ -122,8 +122,40 @@ void updateAiEngineMode(CarState& car, bool fighting, float dt) {
     car.strategy.modeHold = 4.0f;
 }
 
+namespace {
+struct TrafficSample {
+    float distance, lane, speed;
+    bool attacking;
+    bool onTrack = false;
+};
+
+// Each driver sees the same start-of-tick positions, including across the lap seam.
+TrafficSample sampleTraffic(const CarState& car) {
+    if (!car.manual) {
+        const float limit = trackHalfWidth - 1.5f;
+        return {wrapSplineDistance(car.distance), glm::clamp(car.aiLane + car.laneNudge, -limit, limit),
+                car.speed, car.rules.drsActive || car.overtakeTimer > 0.f};
+    }
+    const float d = float(car.timing.splineT * lapLength);
+    glm::vec3 forward;
+    const auto centre = lanePoint(d, 0.f, &forward);
+    const glm::vec3 right(-forward.z, 0.f, forward.x);
+    return {d, glm::dot(glm::vec3(car.pose[3]) - centre, right),
+            std::max(0.f, glm::dot(car.velocity, forward)), car.rules.drsActive};
+}
+}
+
 void updateCars(float dt) {
     if (splinePoints.size() < 2) return;
+
+    std::array<TrafficSample, CAR_COUNT> traffic{};
+    for (int i = 0; i < CAR_COUNT; ++i) {
+        const auto& car = cars[i];
+        if (car.retired || car.pitStopActive || car.pitRoute != PitRoute::Racing ||
+            isInsidePitLane(glm::vec3(car.pose[3]))) continue;
+        traffic[i] = sampleTraffic(car);
+        traffic[i].onTrack = true;
+    }
 
     float wheelbase = std::max(0.1f, std::abs(coords.wheelCenters[0].x - coords.wheelCenters[2].x));
 
@@ -212,14 +244,29 @@ void updateCars(float dt) {
             0.0f, 6.0f, 12.0f, 19.0f, 27.0f, 36.0f, 47.0f, 60.0f,
             75.0f, 92.0f, 110.0f, 130.0f, 152.0f, 176.0f, 204.0f
         }};
+        float contestedLimit = 1e9f;
+        float tightness = 0.f;
         for (float lookDist : lookaheadOffsets) {
-            float k1 = std::abs(pathCurvature(state.distance + lookDist, 5.5f));
-            float k2 = std::abs(pathCurvature(state.distance + lookDist + 3.0f, 5.5f));
-            float k = std::max(k1, k2);
+            const float k1 = pathCurvature(state.distance + lookDist, 5.5f);
+            const float k2 = pathCurvature(state.distance + lookDist + 3.f, 5.5f);
+            const float bend = std::abs(k1) > std::abs(k2) ? k1 : k2;
+            const float k = std::abs(bend);
             float effK = std::max(0.0f, k - 0.0052f);
             float vCorner = effK > 1e-4f ? std::sqrt(latGrip / effK) : topStraightSpeed * 1.20f;
             float vAllowedNow = std::sqrt(vCorner * vCorner + 2.0f * planBrakeDecel * lookDist);
             cornerSpeedLimit = std::min(cornerSpeedLimit, vAllowedNow);
+
+            // Without the full track width, brake earlier and allow for the
+            // smaller turn radius on the inside. Evaluate both chicane apexes.
+            const float sharp = glm::smoothstep(.018f, .07f, k);
+            tightness = std::max(tightness, sharp * (1.f - glm::smoothstep(25.f, 65.f, lookDist)));
+            const float inside = glm::clamp(-state.aiLane * bend, 0.f, .26f);
+            const float radiusFactor = 1.f - sharp * (.06f + inside);
+            const float buffer = sharp * (2.f + .055f * state.speed + 3.f * trackWetness);
+            if (vCorner < topStraightSpeed) {
+                contestedLimit = std::min(contestedLimit, std::sqrt(vCorner * vCorner * radiusFactor +
+                    2.f * planBrakeDecel * std::max(0.f, lookDist - buffer)));
+            }
         }
 
         // Smooth apex racing line; during standing start launch, keep orderly staggered grid lanes.
@@ -270,64 +317,55 @@ void updateCars(float dt) {
         int aheadIndex = -1;
         float behindGap = -1e9f, behindLane = 0.0f, behindSpeed = 0.0f;
         bool hasSideCar = false;
-        float sideCarLane = 0.0f;
-        float sideClearMargin = 2.60f;
+        float sideDistance = 1e9f;
+        float pairedLane = selfLane;
         int packAheadCount = 0;
         float slowestPackSpeed = 1e9f;
         float slowestPackGap = 1e9f;
 
         for (int j = 0; j < CAR_COUNT && phase != SessionPhase::Qualifying; ++j) {
-            if (j == i || cars[j].retired) continue;
-            glm::vec3 otherPos(cars[j].pose[3]);
-            if (cars[j].pitStopActive || cars[j].pitRoute != PitRoute::Racing || isInsidePitLane(otherPos)) continue;
+            if (j == i || !traffic[j].onTrack) continue;
 
-            float otherDist = cars[j].manual
-                ? static_cast<float>(cars[j].timing.splineT * lapLength)
-                : wrapSplineDistance(cars[j].distance);
-            float gap = otherDist - selfDist;
+            const auto& other = traffic[j];
+            float gap = other.distance - selfDist;
             if (gap > 0.5f * lapLength) gap -= lapLength;
             if (gap < -0.5f * lapLength) gap += lapLength;
             if (gap < -48.0f || gap > 115.0f) continue;
-
-            float otherLane = 0.0f;
-            float otherSpeedAlong = 0.0f;
-            if (cars[j].manual) {
-                glm::vec3 tng;
-                glm::vec3 center = samplePath(otherDist, tng);
-                glm::vec3 fwdTrack = glm::normalize(glm::vec3(tng.x, 0.0f, tng.z));
-                glm::vec3 rightTrack(-fwdTrack.z, 0.0f, fwdTrack.x);
-                otherLane = glm::dot(otherPos - center, rightTrack);
-                if (std::abs(otherLane) > trackHalfWidth + 1.4f) continue;
-                otherSpeedAlong = std::max(0.0f, glm::dot(cars[j].velocity, fwdTrack));
-            } else {
-                otherLane = glm::clamp(cars[j].aiLane + cars[j].laneNudge, -poseLimit, poseLimit);
-                otherSpeedAlong = cars[j].speed;
-            }
+            const float otherLane = other.lane;
+            const float otherSpeedAlong = other.speed;
+            if (std::abs(otherLane) > trackHalfWidth + 1.4f) continue;
 
             if (nearbyCount < CAR_COUNT) {
                 nearby[nearbyCount++] = {gap, otherLane, otherSpeedAlong, j, cars[j].manual};
             }
 
             float latDiff = otherLane - selfLane;
-            float reqSide = cars[j].manual ? 2.80f : 2.60f;
-            bool sideOverlap = std::abs(gap) < 3.6f || std::abs(latDiff) >= 1.35f;
-            if (gap > -5.8f && gap < 5.8f && sideOverlap && std::abs(latDiff) < 6.5f) {
-                float width = reqSide + spaceMargin;
-                if (latDiff > 0.0f) rightBound = std::min(rightBound, otherLane - width);
+            // Reserve space before a closing car reaches our rear wheel and
+            // until both front wings have cleared, even if a pass timer ends.
+            const float width = (cars[j].manual ? 2.8f : 2.6f) + spaceMargin + .28f * tightness;
+            const float predictedGap = gap + .38f * (otherSpeedAlong - state.speed);
+            const bool approaching = gap * predictedGap <= 0.f || std::abs(predictedGap) < 5.5f;
+            const bool overlap = std::abs(gap) < 6.4f + 1.1f * tightness ||
+                                 (std::abs(gap) < 12.f && approaching);
+            if (overlap && (std::abs(latDiff) > 1.35f || std::abs(gap) < 3.6f)) {
+                const float side = latDiff > 0.f || (latDiff == 0.f && j > i) ? -1.f : 1.f;
+                if (side < 0.f) rightBound = std::min(rightBound, otherLane - width);
                 else leftBound = std::max(leftBound, otherLane + width);
+                if (std::abs(latDiff) < sideDistance) {
+                    hasSideCar = true;
+                    sideDistance = std::abs(latDiff);
+                    // Share the turn instead of both aiming at its apex.
+                    // Keep the same side through a rapid change of direction.
+                    float halfGap = .5f * (width + .32f);
+                    float centre = glm::clamp(.5f * (selfLane + otherLane), -laneLimit + halfGap, laneLimit - halfGap);
+                    // A human may choose a wider line. Never chase them across the road.
+                    pairedLane = cars[j].manual ? selfLane : centre + side * halfGap;
+                }
             }
             // Less than half a car of overlap while overtaking on the outside of an approaching corner: tuck in behind.
             if (racingPhase && state.overtakeTimer > 0.0f && gap > 2.6f && gap < 6.5f &&
                 std::abs(latDiff) >= 1.35f && nextCornerDist < 70.0f && latDiff * insideSign > 0.0f) {
                 concedeSpeed = concedeSpeed < 0.0f ? otherSpeedAlong : std::min(concedeSpeed, otherSpeedAlong);
-            }
-            if (gap > -5.2f && gap < 5.2f && sideOverlap &&
-                std::abs(latDiff) < reqSide + 0.35f + spaceMargin) {
-                if (!hasSideCar || std::abs(latDiff) < std::abs(sideCarLane - selfLane)) {
-                    hasSideCar = true;
-                    sideCarLane = otherLane;
-                    sideClearMargin = reqSide + spaceMargin;
-                }
             }
             if (gap > 0.0f && gap < aheadGap && std::abs(latDiff) < 2.35f) {
                 aheadGap = gap;
@@ -335,7 +373,7 @@ void updateCars(float dt) {
                 aheadSpeed = otherSpeedAlong;
                 aheadIndex = j;
             }
-            if (gap < 0.0f && gap > behindGap && std::abs(latDiff) < 3.0f) {
+            if (gap < 0.0f && gap > behindGap && (std::abs(latDiff) < 3.f || state.defendTarget == j)) {
                 behindGap = gap;
                 behindLane = otherLane;
                 behindSpeed = otherSpeedAlong;
@@ -390,7 +428,14 @@ void updateCars(float dt) {
         bool inBrakingOrCorner = std::abs(nearCurvature) > 0.0085f || std::abs(farCurvature) > 0.0095f ||
                                  cornerSpeedLimit < state.speed - 3.5f;
 
-        // EA F1-style disciplined overtake: straights only, no 3-wide divebombs, back out if not alongside before corner.
+        // Distance remaining before the two-wide braking point. A lane change
+        // needs time to develop before both drivers commit to the corner.
+        const float roomToBrake = (contestedLimit * contestedLimit - state.speed * state.speed)
+                                / (2.f * std::max(1.f, planBrakeDecel));
+        const float setupDistance = state.speed * (narrowTrack ? 1.25f : .95f);
+        const bool committedToBrake = inBrakingOrCorner || roomToBrake < .15f * state.speed;
+        const bool rearThreat = behindGap + .55f * std::max(0.f, behindSpeed - state.speed) > -7.f;
+
         state.overtakeTimer = std::max(0.0f, state.overtakeTimer - dt);
         float minAttackDelta = glm::mix(2.6f, 0.7f, prof.aggression) + 1.4f * caution;
         float minAttackGap = 5.2f + 2.0f * caution;
@@ -402,21 +447,10 @@ void updateCars(float dt) {
             state.defendTarget = -1;
         } else if (state.overtakeTimer > 0.0f) {
             bool keepOvertake = false;
-            if (state.overtakeTarget >= 0 && state.overtakeTarget < CAR_COUNT && !cars[state.overtakeTarget].retired) {
-                const CarState& tgt = cars[state.overtakeTarget];
-                if (!tgt.pitStopActive && tgt.pitRoute == PitRoute::Racing && !isInsidePitLane(glm::vec3(tgt.pose[3]))) {
-                    float tgtDist = tgt.manual
-                        ? static_cast<float>(tgt.timing.splineT * lapLength)
-                        : wrapSplineDistance(tgt.distance);
-                    float passedGap = tgtDist - selfDist;
-                    if (passedGap > 0.5f * lapLength) passedGap -= lapLength;
-                    if (passedGap < -0.5f * lapLength) passedGap += lapLength;
-                    // Back out before corner turn-in unless already significantly alongside!
-                    bool alongside = passedGap <= 3.2f && passedGap >= -4.8f;
-                    if (passedGap >= -5.2f && passedGap <= 28.0f && (!inBrakingOrCorner || alongside)) {
-                        keepOvertake = true;
-                    }
-                }
+            if (state.overtakeTarget >= 0 && state.overtakeTarget < CAR_COUNT && traffic[state.overtakeTarget].onTrack) {
+                const float passedGap = std::remainder(traffic[state.overtakeTarget].distance - selfDist, lapLength);
+                const bool alongside = passedGap <= 3.2f && passedGap >= -4.8f;
+                keepOvertake = passedGap >= -5.2f && passedGap <= 28.f && (!committedToBrake || alongside);
             }
             if (keepOvertake) {
                 targetLane = state.overtakeLane;
@@ -424,9 +458,9 @@ void updateCars(float dt) {
                 state.overtakeTimer = 0.0f;
                 state.overtakeTarget = -1;
             }
-        } else if (!launchPhase && !inBrakingOrCorner && nextCornerDist > (narrowTrack ? 85.0f : 55.0f) &&
+        } else if (!launchPhase && !hasSideCar && !inBrakingOrCorner && nextCornerDist > (narrowTrack ? 85.0f : 55.0f) &&
                    abreastAhead < 2 && aheadIndex >= 0 && aheadGap > minAttackGap && aheadGap < maxAttackGap &&
-                   desiredSpeed > aheadSpeed + minAttackDelta && (!lap1Restraint || !hasSideCar)) {
+                   desiredSpeed > aheadSpeed + minAttackDelta && roomToBrake > setupDistance) {
             float preferSide = nextCornerDist < 220.0f && aheadLane * insideSign < 1.2f
                 ? insideSign
                 : (std::abs(farCurvature) > 0.003f
@@ -458,6 +492,7 @@ void updateCars(float dt) {
         state.defendTimer = std::max(0.0f, state.defendTimer - dt);
         state.defendCooldown = std::max(0.0f, state.defendCooldown - dt);
         if (state.defendTimer <= 0.0f) state.defendTarget = -1;
+        bool holdDefence = false;
         if (!yellow && !yielding && !launchPhase && state.overtakeTimer <= 0.0f && !hasSideCar) {
             if (state.defendTimer > 0.0f) {
                 bool stillBehind = behindIndex >= 0 && (state.defendTarget < 0 || behindIndex == state.defendTarget) &&
@@ -466,17 +501,18 @@ void updateCars(float dt) {
                     state.defendTimer = 0.0f;
                     state.defendTarget = -1;
                 } else {
-                    if (behindGap > -6.0f || inBrakingOrCorner) {
+                    if (rearThreat || committedToBrake) {
+                        holdDefence = true;
                         // Hold current line once attacker is right on the rear wing or in braking (no late moving).
                         state.defendLane = selfLane;
                     }
                     targetLane = state.defendLane;
                 }
-            } else if (!inBrakingOrCorner && !lap1Restraint && prof.defending >= 0.20f &&
+            } else if (!committedToBrake && !rearThreat && !lap1Restraint && prof.defending >= 0.20f &&
                        behindIndex >= 0 && state.defendCooldown <= 0.0f && aheadGap > 18.0f) {
                 float triggerDist = glm::mix(14.0f, 32.0f, prof.defending);
                 float speedThresh = glm::mix(2.6f, 0.7f, prof.defending);
-                bool attackerPushing = cars[behindIndex].rules.drsActive || cars[behindIndex].overtakeTimer > 0.0f;
+                bool attackerPushing = traffic[behindIndex].attacking;
                 if (behindGap > -triggerDist && behindGap < -7.5f && std::abs(behindLat) < 3.4f &&
                     (behindSpeed > state.speed + speedThresh || (attackerPushing && prof.defending >= 0.45f))) {
                     float insideDefend = insideSign * std::min(2.75f, laneLimit - 0.4f);
@@ -501,16 +537,20 @@ void updateCars(float dt) {
             }
         }
 
-        // Respect wheel-to-wheel space ("always leave a car's width") and compromise corner speed when 2-wide.
+        const bool defending = state.defendTimer > 0.f && !yielding && !yellow;
+        if (hasSideCar || defending) desiredSpeed = std::min(desiredSpeed, contestedLimit);
+        if (hasSideCar) {
+            targetLane = pairedLane;
+            state.defendTimer = 0.f;
+            state.defendTarget = -1;
+        }
+        // Keep lateral ordering even when boxed in by two rivals.
         if (leftBound > -laneLimit || rightBound < laneLimit) {
             if (leftBound <= rightBound) {
                 targetLane = glm::clamp(targetLane, leftBound, rightBound);
             } else {
                 targetLane = glm::clamp(0.5f * (leftBound + rightBound), -laneLimit, laneLimit);
             }
-        }
-        if (hasSideCar && std::abs(nearCurvature) > 0.008f) {
-            desiredSpeed = std::min(desiredSpeed, cornerSpeedLimit * 0.94f);
         }
         if (concedeSpeed >= 0.0f) {
             desiredSpeed = std::min(desiredSpeed, std::max(0.0f, concedeSpeed * 0.96f));
@@ -629,6 +669,13 @@ void updateCars(float dt) {
             float laneError = targetLane - state.aiLane;
             float targetRate = glm::clamp(1.65f * laneError, -lateralRate, lateralRate) * std::sqrt(grip);
             state.laneVelocity += (targetRate - state.laneVelocity) * (1.0f - std::exp(-4.8f * dt));
+            if (holdDefence) state.laneVelocity = 0.f;
+            // Damp residual steering before it carries us through the protected space.
+            if (hasSideCar && leftBound <= rightBound) {
+                const float towardLeft = std::min(0.f, (leftBound - selfLane) * 4.8f);
+                const float towardRight = std::max(0.f, (rightBound - selfLane) * 4.8f);
+                state.laneVelocity = glm::clamp(state.laneVelocity, towardLeft, towardRight);
+            }
             state.aiLane = glm::clamp(state.aiLane + state.laneVelocity * dt, -laneLimit, laneLimit);
             state.laneNudge *= std::exp(-2.8f * dt);
             float travelled = state.speed * dt;

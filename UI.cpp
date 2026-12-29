@@ -387,16 +387,25 @@ struct BroadcastSample {
     int lapsBehind = 0;
 };
 
-bool showBroadcastHud = true;
 std::array<BroadcastSample, broadcastSampleCount> broadcastSamples;
 int broadcastHead = 0, broadcastCount = 0, broadcastDriver = -1;
 double broadcastNextSample = 0;
+
+ImU32 sectorResultColorU32(const SectorTiming& s, bool hasValue) {
+    if (!hasValue || !std::isfinite(s.last)) return IM_COL32(54, 62, 76, 255);
+    if (s.wasSessionBest) return IM_COL32(204, 122, 255, 255);
+    if (s.wasPersonalBest) return IM_COL32(66, 230, 124, 255);
+    return IM_COL32(255, 208, 72, 255);
+}
 
 void drawBroadcastMap(float width, float height) {
     ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(width, height));
     if (splinePoints.size() < 2 || lapLength <= 0) return;
     auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height), IM_COL32(14, 18, 26, 210), 4.0f);
+    draw->AddRect(origin, ImVec2(origin.x + width, origin.y + height), IM_COL32(52, 64, 82, 180), 4.0f);
+
     glm::vec2 low(splinePoints.front().x, splinePoints.front().z);
     glm::vec2 high = low;
     for (const auto& p : splinePoints) {
@@ -404,34 +413,99 @@ void drawBroadcastMap(float width, float height) {
         high = glm::max(high, glm::vec2(p.x, p.z));
     }
     auto span = glm::max(high - low, glm::vec2(1));
-    float scale = std::min((width - 24) / span.x, (height - 20) / span.y);
+    float scale = std::min((width - 28.f) / span.x, (height - 24.f) / span.y);
     auto point = [&](glm::vec3 p) {
-        glm::vec2 offset = (glm::vec2(p.x,p.z) - (low+high)*.5f) * scale;
-        return ImVec2(origin.x + width*.5f + offset.x, origin.y + height*.5f + offset.y);
+        glm::vec2 offset = (glm::vec2(p.x, p.z) - (low + high) * 0.5f) * scale;
+        return ImVec2(origin.x + width * 0.5f + offset.x, origin.y + height * 0.5f + offset.y);
     };
+
+    const size_t n = splinePoints.size();
+    // Dark outer casing for crisp silhouette contrast.
+    for (size_t i = 0; i < n; ++i) {
+        draw->AddLine(point(splinePoints[i]), point(splinePoints[(i + 1) % n]), IM_COL32(8, 10, 14, 235), 6.5f);
+    }
+
+    // Pit lane line between first and last team garage.
+    draw->AddLine(point(pitStations.front()), point(pitStations.back()), IM_COL32(110, 122, 142, 200), 2.2f);
+
+    // Sector-colored track surface + yellow flag pulse + DRS zone highlight.
+    const bool yellowPulse = std::fmod(glfwGetTime() * 3.5, 1.0) < 0.65;
     constexpr ImU32 sectors[] = {IM_COL32(84, 154, 193, 255), IM_COL32(139, 158, 194, 255),
                                  IM_COL32(112, 174, 151, 255)};
-    for (size_t i = 0; i < splinePoints.size(); ++i) {
-        auto sector = sectorAt(splineArc[i] / lapLength);
-        ImU32 color = yellowHold[sector] > 0 ? IM_COL32(255, 205, 87, 255) : sectors[sector];
-        draw->AddLine(point(splinePoints[i]), point(splinePoints[(i+1)%splinePoints.size()]), color, 3);
+    for (size_t i = 0; i < n; ++i) {
+        const float frac = splineArc[i] / lapLength;
+        const auto sector = sectorAt(frac);
+        const bool inDrs = mainStraightDrs.start != mainStraightDrs.end &&
+            (mainStraightDrs.start <= mainStraightDrs.end
+                ? (frac >= mainStraightDrs.start && frac <= mainStraightDrs.end)
+                : (frac >= mainStraightDrs.start || frac <= mainStraightDrs.end));
+        ImU32 color = yellowHold[sector] > 0
+            ? (yellowPulse ? IM_COL32(255, 210, 64, 255) : IM_COL32(175, 140, 38, 255))
+            : (inDrs ? IM_COL32(52, 224, 172, 255) : sectors[sector]);
+        draw->AddLine(point(splinePoints[i]), point(splinePoints[(i + 1) % n]), color, 3.2f);
     }
-    ImVec2 start = point(splinePoints.front());
-    draw->AddRectFilled(ImVec2(start.x-3,start.y-3), ImVec2(start.x+3,start.y+3), IM_COL32_WHITE);
+
+    // Sector boundary ticks (S1/S2) and perpendicular Start/Finish bar.
+    auto drawTick = [&](float frac, ImU32 col, float halfLen, float thickness) {
+        glm::vec3 tan(1, 0, 0);
+        glm::vec3 pos = samplePath(frac * lapLength, tan);
+        ImVec2 c = point(pos);
+        glm::vec2 dir = glm::normalize(glm::vec2(tan.x, tan.z) + glm::vec2(1e-5f, 0.f));
+        ImVec2 perp(-dir.y * halfLen, dir.x * halfLen);
+        draw->AddLine(ImVec2(c.x - perp.x, c.y - perp.y), ImVec2(c.x + perp.x, c.y + perp.y), col, thickness);
+    };
+    drawTick(0.0f, IM_COL32_WHITE, 6.0f, 2.5f);
+    drawTick(float(SECTOR_END_T[0]), IM_COL32(220, 228, 240, 210), 4.5f, 1.6f);
+    drawTick(float(SECTOR_END_T[1]), IM_COL32(220, 228, 240, 210), 4.5f, 1.6f);
+
+    // Safety car marker with pulsing amber ring.
     if (phase == SessionPhase::Racing &&
         (control.flag == ControlFlag::SafetyCar || control.flag == ControlFlag::Returning)) {
         auto p = point(glm::vec3(safetyCarPose()[3]));
-        draw->AddCircleFilled(p, 4, IM_COL32(255, 178, 50, 255));
+        draw->AddCircleFilled(p, 4.5f, IM_COL32(255, 178, 40, 255));
+        draw->AddCircle(p, yellowPulse ? 7.0f : 5.5f, IM_COL32(255, 210, 80, 220), 0, 1.4f);
+        draw->AddText(ImVec2(p.x + 6.f, p.y - 6.f), IM_COL32(255, 210, 80, 255), "SC");
     }
+
+    // Rival cars with dark outline + team color fill.
     for (int i = 0; i < CAR_COUNT; ++i) {
         if (i == focusedCar || cars[i].retired || (phase == SessionPhase::Qualifying && !qualiActive[i])) continue;
         auto p = point(glm::vec3(cars[i].renderPose[3]));
         const auto color = TEAMS[cars[i].teamIndex].uiColor;
-        draw->AddCircleFilled(p, 3, ImGui::ColorConvertFloat4ToU32(ImVec4(color.r,color.g,color.b,1)));
+        ImU32 fill = ImGui::ColorConvertFloat4ToU32(ImVec4(color.r, color.g, color.b, isPitting(cars[i]) ? 0.55f : 1.0f));
+        draw->AddCircleFilled(p, 3.6f, IM_COL32(10, 12, 16, 230));
+        draw->AddCircleFilled(p, 2.7f, fill);
     }
-    ImVec2 focus = point(glm::vec3(cars[focusedCar].renderPose[3]));
-    draw->AddCircleFilled(focus, 5, IM_COL32(20,25,32,255));
-    draw->AddCircle(focus, 5, IM_COL32_WHITE, 0, 1.7f);
+
+    // Focused car: directional heading chevron + team core + white ring + driver code.
+    const CarState& focusCar = cars[focusedCar];
+    ImVec2 focus = point(glm::vec3(focusCar.renderPose[3]));
+    glm::vec2 fwd(focusCar.renderPose[0][0], focusCar.renderPose[0][2]);
+    float fwdLen = glm::length(fwd);
+    if (fwdLen > 1e-4f) fwd /= fwdLen;
+    else fwd = glm::vec2(1.f, 0.f);
+    glm::vec2 right(-fwd.y, fwd.x);
+    ImVec2 tip(focus.x + fwd.x * 8.5f, focus.y + fwd.y * 8.5f);
+    ImVec2 leftWing(focus.x - fwd.x * 3.5f + right.x * 4.5f, focus.y - fwd.y * 3.5f + right.y * 4.5f);
+    ImVec2 rightWing(focus.x - fwd.x * 3.5f - right.x * 4.5f, focus.y - fwd.y * 3.5f - right.y * 4.5f);
+    const auto focusCol = TEAMS[focusCar.teamIndex].uiColor;
+    draw->AddTriangleFilled(tip, leftWing, rightWing, IM_COL32_WHITE);
+    draw->AddCircleFilled(focus, 4.5f, IM_COL32(16, 20, 28, 255));
+    draw->AddCircleFilled(focus, 3.2f, ImGui::ColorConvertFloat4ToU32(ImVec4(focusCol.r, focusCol.g, focusCol.b, 1.f)));
+    draw->AddCircle(focus, 4.8f, IM_COL32_WHITE, 0, 1.5f);
+    draw->AddText(ImVec2(focus.x + 7.f, focus.y - 7.f), IM_COL32_WHITE, CAR_SETUPS[focusedCar].driverCode);
+
+    // Compact S1 / S2 / S3 mini-sector status strip along bottom edge of map.
+    const auto& secTimings = focusCar.timing.sectors;
+    const float barY = origin.y + height - 6.0f;
+    const float segW = (width - 20.f) / 3.0f;
+    for (int s = 0; s < 3; ++s) {
+        const bool activeThisLap = std::isfinite(secTimings[s].last) &&
+            (raceTime - secTimings[s].crossedAt) < 120.0;
+        const float x0 = origin.x + 8.f + s * (segW + 2.f);
+        draw->AddRectFilled(ImVec2(x0, barY), ImVec2(x0 + segW, barY + 3.5f),
+                            sectorResultColorU32(secTimings[s], activeThisLap), 1.5f);
+    }
 }
 
 const BroadcastSample& broadcastSample(int i) {
@@ -468,23 +542,83 @@ void drawBroadcastGraph(float width, float height, float range,
     }
 }
 
-void renderSectorPopup(ImVec2 anchor) {
-    const auto& sectors = cars[focusedCar].timing.sectors;
-    auto latest = std::max_element(sectors.begin(),sectors.end(),
+void renderSectorPopup(ImVec2 /*anchor*/) {
+    const auto& timing = cars[focusedCar].timing;
+    const auto& sectors = timing.sectors;
+    auto latest = std::max_element(sectors.begin(), sectors.end(),
         [](const SectorTiming& a, const SectorTiming& b) { return a.crossedAt < b.crossedAt; });
     double elapsed = raceTime - latest->crossedAt;
-    if (elapsed < 0 || elapsed > 4) return;
-    ImGui::SetNextWindowPos(anchor, ImGuiCond_Always, ImVec2(0, 1));
-    ImGui::SetNextWindowBgAlpha(.93f);
+    constexpr double duration = 4.5;
+    if (elapsed < 0.0 || elapsed > duration || !std::isfinite(latest->last)) return;
+
+    const float fadeIn = static_cast<float>(std::clamp(elapsed / 0.22, 0.0, 1.0));
+    const float fadeOut = static_cast<float>(std::clamp((duration - elapsed) / 0.45, 0.0, 1.0));
+    const float alpha = std::min(fadeIn, fadeOut);
+    const int secIdx = static_cast<int>(latest - sectors.begin());
+    const bool isLapFinish = secIdx == 2;
+
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float yOffset = (1.0f - fadeIn) * -14.0f;
+    ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, 18.0f + yOffset), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.92f * alpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 9.0f));
+
     if (ImGui::Begin("##SectorSplit", nullptr, overlayFlags | ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImVec4 color = latest->wasSessionBest ? ImVec4(.82f,.54f,1,1) :
-                       latest->wasPersonalBest ? ImVec4(.40f,.90f,.60f,1) : ImVec4(1,.83f,.35f,1);
-        ImGui::TextColored(color, "SECTOR %td   %.3f s", latest - sectors.begin() + 1, latest->last);
-        if (std::isfinite(latest->deltaToPreviousBest))
-            ImGui::Text("%+.3f s vs previous best", latest->deltaToPreviousBest);
-        else ImGui::TextUnformatted("First timed split");
+        const ImVec4 purple(0.82f, 0.50f, 1.0f, 1.0f);
+        const ImVec4 green(0.28f, 0.92f, 0.52f, 1.0f);
+        const ImVec4 yellow(1.0f, 0.82f, 0.28f, 1.0f);
+        const ImVec4 accent = latest->wasSessionBest ? purple : (latest->wasPersonalBest ? green : yellow);
+        const char* badge = latest->wasSessionBest ? "SESSION BEST"
+                          : latest->wasPersonalBest ? "PERSONAL BEST" : "SECTOR SPLIT";
+
+        // Left F1 broadcast color stripe.
+        auto* draw = ImGui::GetWindowDrawList();
+        ImVec2 wp = ImGui::GetWindowPos();
+        ImVec2 ws = ImGui::GetWindowSize();
+        draw->AddRectFilled(wp, ImVec2(wp.x + 5.0f, wp.y + ws.y), ImGui::ColorConvertFloat4ToU32(accent), 3.0f);
+
+        ImGui::Indent(4.0f);
+        ImGui::TextColored(accent, "%s  ·  %s%s", CAR_SETUPS[focusedCar].driverCode,
+                           isLapFinish ? "LAP COMPLETE (S3)" : (secIdx == 0 ? "SECTOR 1" : "SECTOR 2"),
+                           "");
+        ImGui::SameLine();
+        ImGui::TextDisabled("|  %s", badge);
+
+        ImGui::SetWindowFontScale(1.25f);
+        ImGui::Text("%.3f s", latest->last);
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::SameLine();
+        if (std::isfinite(latest->deltaToPreviousBest)) {
+            ImGui::TextColored(latest->deltaToPreviousBest <= 0.0 ? accent : yellow,
+                               "  %+.3f s vs PB", latest->deltaToPreviousBest);
+        } else {
+            ImGui::TextDisabled("  First timed split");
+        }
+
+        if (!latest->wasSessionBest && std::isfinite(sessionBestSectors[secIdx])) {
+            const double gapToPurple = latest->last - sessionBestSectors[secIdx];
+            if (gapToPurple > 0.0005) {
+                ImGui::SameLine();
+                ImGui::TextColored(purple, "  (%+.3f s vs Purple)", gapToPurple);
+            }
+        }
+
+        // Three mini sector blocks showing full-lap progression.
+        ImVec2 barPos = ImGui::GetCursorScreenPos();
+        const float blockW = 68.0f;
+        for (int s = 0; s < 3; ++s) {
+            const bool valid = s <= secIdx && std::isfinite(sectors[s].last);
+            const float x0 = barPos.x + s * (blockW + 6.0f);
+            draw->AddRectFilled(ImVec2(x0, barPos.y + 2.0f), ImVec2(x0 + blockW, barPos.y + 7.0f),
+                                sectorResultColorU32(sectors[s], valid), 2.0f);
+        }
+        ImGui::Dummy(ImVec2(blockW * 3.0f + 12.0f, 9.0f));
+        ImGui::Unindent(4.0f);
     }
     ImGui::End();
+    ImGui::PopStyleVar(3);
 }
 } // namespace
 
@@ -628,7 +762,7 @@ static void renderSetupControls(GarageSetup& setup, bool parcFerme) {
 }
 
 static void graphicsSettings() {
-    static int level, percent;
+    static int level, percent, aniso;
     static Graphics::Scaling settings;
     static Graphics::Upscaler upscaler;
     static float sharpening;
@@ -636,6 +770,7 @@ static void graphicsSettings() {
     if (ImGui::Button("Graphics...")) {
         level = Graphics::quality;
         percent = Graphics::manualScale;
+        aniso = Graphics::anisotropy;
         settings = Graphics::scaling;
         upscaler = Graphics::upscaler;
         sharpening = Graphics::sharpening;
@@ -688,12 +823,28 @@ static void graphicsSettings() {
     upscaler = upscalerIdx == 1 ? Graphics::Upscaler::Temporal : Graphics::Upscaler::TAA;
     ImGui::SetNextItemWidth(240);
     ImGui::SliderFloat("CAS sharpening", &sharpening, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    const int anisoChoices[] = {1, 2, 4, 8, 16};
+    const char* anisoLabel = aniso == 1 ? "Off (1x)" : aniso == 2 ? "2x" : aniso == 4 ? "4x" : aniso == 8 ? "8x" : "16x";
+    ImGui::SetNextItemWidth(130);
+    if (ImGui::BeginCombo("Anisotropic filtering", anisoLabel)) {
+        for (int opt : anisoChoices) {
+            if (opt > int(Graphics::maxAnisotropy()) && opt > 1) continue;
+            const char* lbl = opt == 1 ? "Off (1x)" : opt == 2 ? "2x" : opt == 4 ? "4x" : opt == 8 ? "8x" : "16x";
+            if (ImGui::Selectable(lbl, aniso == opt)) aniso = opt;
+        }
+        ImGui::EndCombo();
+    }
     ImGui::Separator();
     if (ImGui::Button("Apply", ImVec2(145, 26))) {
         if (resetEffects) Graphics::apply(level, percent);
         Graphics::upscaler = upscaler;
         Graphics::sharpening = std::clamp(sharpening, 0.0f, 1.0f);
+        if (Graphics::anisotropy != aniso) {
+            Graphics::anisotropy = aniso;
+            Graphics::refreshAnisotropy();
+        }
         Graphics::configure(settings, percent);
+        Graphics::saveSettings();
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
@@ -759,6 +910,32 @@ void renderUI() {
             ImGui::TextUnformatted(text.c_str());
             ImGui::PopTextWrapPos();
         }
+    }
+    if (ImGui::CollapsingHeader("Controller / Wheel")) {
+        int inSrc = static_cast<int>(gamepad.source);
+        ImGui::TextUnformatted("Control Source");
+        if (ImGui::Combo("##InputSourcePanel", &inSrc, "Auto (Keyboard + Gamepad)\0Keyboard Only\0Gamepad / Wheel Only\0")) {
+            gamepad.source = static_cast<GamepadState::InputSource>(inSrc);
+        }
+        if (gamepad.connected) {
+            if (gamepad.useGamepad()) {
+                ImGui::TextColored(ImVec4(0.32f, 0.92f, 0.62f, 1.0f), "%s (%s)",
+                                   gamepad.name.c_str(), gamepad.isGamepad ? "Gamepad" : "Wheel/Joystick");
+                ImGui::Text("Steer %+.2f  |  Thr %.0f%%  |  Brk %.0f%%",
+                            gamepad.steer, gamepad.throttle * 100.f, gamepad.brake * 100.f);
+            } else {
+                ImGui::TextColored(ImVec4(0.88f, 0.72f, 0.30f, 1.0f), "%s (Muted - Keyboard Only)",
+                                   gamepad.name.c_str());
+            }
+        } else {
+            ImGui::TextDisabled("No controller or steering wheel detected");
+        }
+        ImGui::BeginDisabled(!gamepad.useGamepad());
+        ImGui::SliderFloat("Steering deadzone", &gamepad.deadzone, 0.0f, 0.25f, "%.2f");
+        ImGui::SliderFloat("Steering curve", &gamepad.linearity, 1.0f, 2.5f, "%.2f");
+        ImGui::Checkbox("Invert pedals", &gamepad.invertPedals);
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("LB/RB: Gears | Y: DRS | A: ERS | B: Handbrake/Clutch | X: Pit Lim");
     }
     if (ImGui::CollapsingHeader("Driving assists")) {
         ImGui::Checkbox("ABS", &absEnabled);
@@ -1107,8 +1284,12 @@ void renderPowertrainHud() {
     // Throttle (green) & Brake (red) pedal bars
     ImVec2 pPos = ImGui::GetCursorScreenPos();
     float halfW = (barW - 8.0f) * 0.5f;
-    float thr = pressedKeys[GLFW_KEY_W] ? 1.0f : 0.0f;
-    float brk = (pressedKeys[GLFW_KEY_S] && car.speed > 0.3f) ? 1.0f : 0.0f;
+    float thr = std::max((gamepad.useKeyboard() && pressedKeys[GLFW_KEY_W]) ? 1.0f : 0.0f,
+                         gamepad.useGamepad() ? gamepad.throttle : 0.0f);
+    float brk = car.speed > 0.3f
+        ? std::max((gamepad.useKeyboard() && pressedKeys[GLFW_KEY_S]) ? 1.0f : 0.0f,
+                   gamepad.useGamepad() ? gamepad.brake : 0.0f)
+        : 0.0f;
     draw->AddRectFilled(pPos, ImVec2(pPos.x + halfW, pPos.y + 6.0f), IM_COL32(28, 34, 30, 255), 2.0f);
     if (thr > 0.0f) draw->AddRectFilled(pPos, ImVec2(pPos.x + halfW * thr, pPos.y + 6.0f), IM_COL32(46, 226, 98, 255), 2.0f);
     ImVec2 bPos(pPos.x + halfW + 8.0f, pPos.y);
@@ -1248,6 +1429,15 @@ void renderGrandPrix() {
         ImGui::SameLine();
         ImGui::RadioButton("Manual (Up/Down)", &gIdx, 1);
         gearboxMode = static_cast<GearboxMode>(gIdx);
+
+        int srcIdx = static_cast<int>(gamepad.source);
+        ImGui::TextUnformatted("Controls");
+        ImGui::RadioButton("Auto (Both)##MenuCtrl", &srcIdx, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("Keyboard##MenuCtrl", &srcIdx, 1);
+        ImGui::SameLine();
+        ImGui::RadioButton("Gamepad / Wheel##MenuCtrl", &srcIdx, 2);
+        gamepad.source = static_cast<GamepadState::InputSource>(srcIdx);
 
         int clutchIdx = manualClutchMode ? 1 : 0;
         ImGui::TextUnformatted("Launch Clutch");
@@ -1876,7 +2066,10 @@ void renderGrandPrix() {
             float rpm = 3800.0f + 8200.0f * gridRevs;
             ImVec4 rpmCol = inWindow ? ImVec4(0.32f, 0.96f, 0.54f, 1.0f)
                           : (gridRevs > LAUNCH_OPT_MAX ? ImVec4(1.0f, 0.36f, 0.28f, 1.0f) : ImVec4(0.88f, 0.92f, 0.96f, 1.0f));
-            const char* gearText = pressedKeys[GLFW_KEY_LEFT_CONTROL] ? "1ST (CLUTCH)" : "NEUTRAL";
+            const bool gpLaunch = !gamepad.useKeyboard();
+            const bool clutchHeldNow = (gamepad.useKeyboard() && pressedKeys[GLFW_KEY_LEFT_CONTROL]) ||
+                                       (gamepad.useGamepad() && gamepad.clutch);
+            const char* gearText = clutchHeldNow ? "1ST (CLUTCH)" : "NEUTRAL";
             ImGui::TextColored(rpmCol, "%s   %.0f RPM", gearText, rpm);
             ImGui::SameLine();
             ImGui::TextDisabled("  |  Optimal 9.4k-11.0k");
@@ -1886,12 +2079,16 @@ void renderGrandPrix() {
                     ImGui::TextColored(ImVec4(1.0f, 0.28f, 0.24f, 1.0f), "JUMP START DETECTED (+5s PENALTY)");
                 } else if (manualClutchMode) {
                     ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f),
-                                       "Hold Left Ctrl (Clutch)  |  Feather W in GREEN zone");
+                                       gpLaunch ? "Hold B (Clutch)  |  Feather RT in GREEN zone"
+                                                : "Hold Left Ctrl (Clutch)  |  Feather W in GREEN zone");
                 } else {
-                    ImGui::TextUnformatted("Feather W into GREEN zone  |  Hold Left Ctrl for manual clutch");
+                    ImGui::TextUnformatted(gpLaunch ? "Feather RT into GREEN zone  |  Hold B for manual clutch"
+                                                    : "Feather W into GREEN zone  |  Hold Left Ctrl for manual clutch");
                 }
             } else {
-                ImGui::TextColored(ImVec4(0.30f, 1.0f, 0.50f, 1.0f), "LIGHTS OUT!  RELEASE LEFT CTRL TO LAUNCH!");
+                ImGui::TextColored(ImVec4(0.30f, 1.0f, 0.50f, 1.0f),
+                                   gpLaunch ? "LIGHTS OUT!  RELEASE B TO LAUNCH!"
+                                            : "LIGHTS OUT!  RELEASE LEFT CTRL TO LAUNCH!");
             }
         } else {
             ImGui::TextColored(ImVec4(0.30f, 1.0f, 0.52f, 1.0f), "LIGHTS OUT AND AWAY WE GO!");
@@ -2015,6 +2212,13 @@ void renderPauseMenu() {
     ImGui::SameLine();
     ImGui::RadioButton("Manual##PausePit", &pausePitIdx, 1);
     pitAssistMode = (pausePitIdx == 0) ? PitAssistMode::Assisted : PitAssistMode::Manual;
+
+    int pauseCtrlIdx = static_cast<int>(gamepad.source);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::Combo("Controls##PauseCtrl", &pauseCtrlIdx,
+                     "Controls: Auto (Both)\0Controls: Keyboard Only\0Controls: Gamepad / Wheel\0")) {
+        gamepad.source = static_cast<GamepadState::InputSource>(pauseCtrlIdx);
+    }
 
     int pauseEngIdx = static_cast<int>(cars[selectedDriver].engineMode);
     ImGui::SetNextItemWidth(-1.0f);

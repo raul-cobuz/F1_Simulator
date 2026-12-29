@@ -11,7 +11,9 @@
 
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <random>
 #include <string>
@@ -236,6 +238,42 @@ extern std::mt19937 rng;
 extern std::uniform_real_distribution<float> random01;
 
 // Input / camera / audio / UI globals.
+struct GamepadState {
+    enum class InputSource { Auto = 0, Keyboard = 1, Gamepad = 2 };
+    InputSource source = InputSource::Auto;
+    bool connected = false;
+    bool isGamepad = false;
+    int joystickId = -1;
+    std::string name;
+    float steer = 0.0f;    // +1 left, -1 right
+    float throttle = 0.0f; // 0..1
+    float brake = 0.0f;    // 0..1
+    float glance = 0.0f;   // -1 left, +1 right
+    bool handbrake = false;
+    bool ersBoost = false;
+    bool clutch = false;
+    float deadzone = 0.08f;
+    float linearity = 1.45f;
+    bool invertPedals = false;
+
+    bool useKeyboard() const { return source != InputSource::Gamepad; }
+    bool useGamepad() const { return source != InputSource::Keyboard; }
+
+    static float shapeAxis(float raw, float dz, float gamma) {
+        const float mag = std::abs(raw);
+        if (mag <= dz) return 0.0f;
+        const float norm = std::clamp((mag - dz) / std::max(1.0f - dz, 1e-4f), 0.0f, 1.0f);
+        return std::copysign(std::pow(norm, std::clamp(gamma, 1.0f, 3.0f)), raw);
+    }
+    static float normalizeTrigger(float raw, float dz) {
+        const float v = std::clamp((raw + 1.0f) * 0.5f, 0.0f, 1.0f);
+        if (v <= dz) return 0.0f;
+        return std::clamp((v - dz) / std::max(1.0f - dz, 1e-4f), 0.0f, 1.0f);
+    }
+};
+extern GamepadState gamepad;
+void pollGamepadInput();
+
 extern GLboolean pressedKeys[1024];
 extern float lastFrameTime;
 extern float deltaTime;
@@ -274,6 +312,7 @@ extern GLenum polygonMode;
 extern bool showUI;
 extern bool pauseMenuOpen;
 extern bool showLiveTiming;
+extern bool showBroadcastHud;
 extern bool absEnabled;
 extern TractionControl tractionControl;
 extern GearboxMode gearboxMode;
