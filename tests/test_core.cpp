@@ -31,6 +31,16 @@ void checkNear(float actual, float expected, float tolerance, const char* what) 
 } // namespace
 
 int main() {
+    {
+        CarState car{};
+        car.brakeTelemetry = 1.f;
+        for (int i = 0; i < 80; ++i) updateTires(car, TireWork{55.f}, .01f);
+        const float hot = car.brakeHeat[0];
+        check(hot > .32f && hot <= 1.f && hot > car.brakeHeat[2], "braking heats front-biased discs");
+        car.brakeTelemetry = 0.f;
+        for (int i = 0; i < 300; ++i) updateTires(car, TireWork{55.f}, .01f);
+        check(car.brakeHeat[0] >= 0.f && car.brakeHeat[0] < hot, "coasting cools discs");
+    }
     for (int fps : Graphics::targets) {
         Graphics::Scaling config{true, 68, 96, fps};
         Graphics::ScaleController controller;

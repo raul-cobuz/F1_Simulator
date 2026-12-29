@@ -13,6 +13,12 @@ void main() {
 
     float soft = 1.0 - radius;
     float alpha = soft * soft * clamp(fLife, 0.0, 1.0);
+    if (fKind > 1.5) {
+        vec3 spark = mix(vec3(3.0, 0.25, 0.02), vec3(10.0, 5.0, 1.3), fLife);
+        fColor = vec4(spark, alpha);
+        fBrightColor = vec4(spark * 0.7, alpha);
+        return;
+    }
     vec3 splashColor = vec3(0.60, 0.72, 0.92);
     vec3 sprayColor = vec3(0.42, 0.48, 0.58);
     vec3 color = fKind < 0.5 ? splashColor : sprayColor;

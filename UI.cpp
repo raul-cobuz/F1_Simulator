@@ -862,7 +862,8 @@ void renderUI() {
     ImGui::SliderFloat("Fog variation", &fogVariation, 0.0f, 1.0f, "%.2f");
     ImGui::Checkbox("Light shafts", &lightShaftsEnabled);
     ImGui::SliderFloat("Shaft strength", &lightShaftStrength, 0.0f, 3.0f, "%.2f");
-    ImGui::SliderFloat("Exposure", &exposure, 0.2f, 4.0f, "%.2f");
+    ImGui::Checkbox("Auto-exposure (eye adaptation)", &autoExposureEnabled);
+    ImGui::SliderFloat(autoExposureEnabled ? "Exposure compensation" : "Exposure", &exposure, 0.2f, 4.0f, "%.2f");
     ImGui::Checkbox("Bloom", &bloomEnabled);
     ImGui::SliderFloat("Bloom strength", &bloomStrength, 0.0f, 3.0f, "%.2f");
     ImGui::SliderFloat("Sky time", &skyTime, 0.0f, 24.0f, "%.2f h");

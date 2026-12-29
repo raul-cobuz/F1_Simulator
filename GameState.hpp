@@ -146,6 +146,7 @@ extern gps::Shader racingLineShader;
 extern bool bloomEnabled;
 extern float bloomStrength;
 extern float exposure;
+extern bool autoExposureEnabled;
 extern bool ssrEnabled;
 extern bool planarReflectionsEnabled;
 extern float planarReflectionStrength;

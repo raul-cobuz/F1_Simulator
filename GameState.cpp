@@ -143,6 +143,7 @@ gps::Shader racingLineShader;
 bool bloomEnabled = true;
 float bloomStrength = 1.0f;
 float exposure = 1.0f;
+bool autoExposureEnabled = true;
 bool ssrEnabled = true;
 bool planarReflectionsEnabled = true;
 float planarReflectionStrength = 0.8f;

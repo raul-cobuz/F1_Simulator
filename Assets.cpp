@@ -87,6 +87,7 @@ std::vector<glm::mat4> loadPineInstances() {
 }
 
 void initCars() {
+    resetTrackEffects();
     std::array<int, CAR_COUNT> slotOfCar{};
     for (int slot = 0; slot < CAR_COUNT; ++slot) {
         slotOfCar[raceGridOrder[slot]] = slot;
@@ -97,6 +98,7 @@ void initCars() {
         int slot = slotOfCar[i];
         float slotLane = (slot % 2 == 0) ? -2.8f : 2.8f;
         float slotDist = -11.0f - slot * 8.0f;
+        state.brakeHeat = {};
         state.strategy = {};
         state.strategy.randomState = 2654435761u * unsigned(i + 1);
         state.strategy.nextMistakeCheck = 24 + (17*i)%43;

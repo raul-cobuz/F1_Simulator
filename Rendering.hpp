@@ -2,6 +2,7 @@
 
 #include "GameTypes.hpp"
 
+void resetTrackEffects();
 void initTrackLights();
 void initLighting();
 void updateLighting(const glm::mat4& viewMatrix);

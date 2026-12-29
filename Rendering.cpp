@@ -19,6 +19,123 @@ glm::mat4 sceneSafetyCarPose() {
 }
 }
 
+namespace {
+// Asphalt UVs advance by one repeat per six metres. One map row spans
+// the track, so live deposits only need small contiguous row uploads.
+constexpr int roadSamples = 4096, lateralSamples = 128;
+using RubberRow = std::array<GLubyte, lateralSamples>;
+std::array<RubberRow, roadSamples> rubber{};
+GLuint rubberMap = 0;
+bool resetRubber = true;
+std::array<std::array<float, 4>, CAR_COUNT> sparkCarry{};
+std::mt19937 sparkRandom{527u};
+struct Contact { float distance, lane; bool valid; };
+std::array<std::array<Contact, 4>, CAR_COUNT> lastContact{};
+
+bool monacoRoad() { return circuitCatalog()[selectedCircuit].directory == "models/circuits/monaco"; }
+
+float pavedWidth() {
+    // Monaco's paved shoulders extend beyond the legal track limits.
+    return monacoRoad() ? 12.6f : 2.f * trackHalfWidth;
+}
+
+void updateRubber() {
+    if (lapLength <= 0.f) return;
+    glActiveTexture(GL_TEXTURE14);
+    if (!rubberMap) glGenTextures(1, &rubberMap);
+    glBindTexture(GL_TEXTURE_2D, rubberMap);
+    const float width = pavedWidth();
+    if (resetRubber) {
+        for (int i = 0; i < roadSamples; ++i) {
+            const float d = (i + .5f) * lapLength / roadSamples;
+            const float bend = pathCurvature(d - 12.f, 24.f);
+            const float approach = std::abs(pathCurvature(d + 25.f, 45.f));
+            const float strength = .12f + .46f * glm::smoothstep(.002f, .022f, std::abs(bend))
+                                        + .36f * glm::smoothstep(.005f, .025f, approach);
+            const float line = -1.65f * std::tanh(85.f * bend);
+            for (int j = 0; j < lateralSamples; ++j) {
+                const float x = ((j + .5f) / lateralSamples - .5f) * width - line;
+                const float groove = std::abs(std::abs(x) - .95f);
+                const float deposit = .36f * std::exp(-.35f*x*x) + .64f * std::exp(-4.f*groove*groove);
+                rubber[i][j] = GLubyte(185.f * strength * deposit);
+            }
+        }
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, lateralSamples, roadSamples, 0, GL_RED, GL_UNSIGNED_BYTE, rubber.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        lastContact = {};
+        resetRubber = false;
+    }
+    glActiveTexture(GL_TEXTURE0);
+    if (!carsMoving || Replay::active()) {
+        lastContact = {};
+        return;
+    }
+    std::array<bool, roadSamples> dirty{};
+    int first = roadSamples, last = -1;
+    for (int c = 0; c < CAR_COUNT; ++c) {
+        const auto& car = cars[c];
+        const float intensity = std::max(glm::smoothstep(.52f, .98f, car.brakeTelemetry),
+                                         glm::smoothstep(.35f, .95f, car.audioSlip)) * (1.f - sceneWetness());
+        if (car.retired || std::abs(car.speed) < 4.f || intensity < .01f ||
+            (scenePhase() == SessionPhase::Qualifying && c != selectedDriver)) {
+            lastContact[c] = {};
+            continue;
+        }
+        const float hint = float(car.timing.splineT) * lapLength;
+        for (int w = 0; w < 4; ++w) {
+            Contact& old = lastContact[c][w];
+            if (car.tires[w].contact != TrackSurface::Asphalt) { old.valid = false; continue; }
+            const glm::vec3 hub(car.wheelTransforms[w][3]);
+            float d = nearestSplineDistanceNear(hub, hint);
+            glm::vec3 t;
+            const glm::vec3 centre = samplePath(d, t);
+            const float lane = glm::dot(hub - centre, glm::normalize(glm::vec3(-t.z,0,t.x)));
+            const float travel = std::remainder(d - old.distance, lapLength);
+            if (std::abs(lane) >= width * .5f) { old.valid = false; continue; }
+            if (old.valid && std::abs(travel) < 12.f && std::abs(lane - old.lane) < 2.f) {
+                const int start = int(std::floor(old.distance * roadSamples / lapLength));
+                const int end = int(std::floor((old.distance + travel) * roadSamples / lapLength));
+                for (int step = 1; step <= std::abs(end-start); ++step) {
+                    const int row = (start + (end > start ? step : -step) + roadSamples) % roadSamples;
+                    const float x = glm::mix(old.lane, lane, float(step)/std::abs(end-start));
+                    const int mid = int((.5f + x/width) * lateralSamples);
+                    for (int j = std::max(0,mid-2); j <= std::min(lateralSamples-1,mid+2); ++j) {
+                        const float dx = ((j+.5f)/lateralSamples-.5f)*width-x;
+                        const float ink = (1.f-glm::smoothstep(.08f,.21f,std::abs(dx))) * intensity;
+                        auto& value = rubber[row][j];
+                        value = GLubyte(value + (245.f - value) * .32f * ink);
+                    }
+                    dirty[row] = true;
+                    first = std::min(first, row);
+                    last = std::max(last, row);
+                }
+            }
+            old = {d, lane, true};
+        }
+    }
+    if (last < first) return;
+    glActiveTexture(GL_TEXTURE14);
+    for (int i = first; i <= last;) {
+        if (!dirty[i]) { ++i; continue; }
+        const int start = i;
+        while (i <= last && dirty[i]) ++i;
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, start, lateralSamples, i - start,
+                        GL_RED, GL_UNSIGNED_BYTE, rubber[start].data());
+    }
+    glActiveTexture(GL_TEXTURE0);
+}
+}
+
+void resetTrackEffects() {
+    resetRubber = true;
+    sparkCarry = {};
+    sparkRandom.seed(527u);
+    for (auto& p : rainParticles) p.life = 0.f;
+}
+
 void initTrackLights() {
     trackLights.clear();
     if (lapLength <= 0.0f) return;
@@ -148,6 +265,7 @@ struct SceneUniforms {
         glUniform1i(program.specularTextureLoc, 1);
         glUniform1i(program.getUniformLocation("reflectionTexture"), reflectionUnit);
         glUniform1i(program.getUniformLocation("roughnessMap"), 4);
+        glUniform1i(program.getUniformLocation("rubberMap"), 14);
         glUniform1i(program.getUniformLocation("detailNormalMap"), 5);
         glUniform1i(program.getUniformLocation("shadowMap"), 8);
         for (size_t i = 0; i < lightBuffers.size(); ++i)
@@ -500,6 +618,8 @@ bool checkFramebufferComplete(const char* label) {
 static int allocatedShadowSize = 0;
 static int allocatedQuality = -1;
 
+static GLuint shadowComparison = 0;
+
 void initShadowResources() {
     if (!shadowFBO) glGenFramebuffers(1, &shadowFBO);
     if (!shadowMap) glGenTextures(1, &shadowMap);
@@ -514,6 +634,17 @@ void initShadowResources() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
     const float borderColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, borderColor);
+    // Keep raw depth reads available to the volumetric lighting pass.
+    if (!shadowComparison) {
+        glGenSamplers(1, &shadowComparison);
+        glSamplerParameteri(shadowComparison, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+        glSamplerParameteri(shadowComparison, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+        glSamplerParameteri(shadowComparison, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glSamplerParameteri(shadowComparison, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glSamplerParameteri(shadowComparison, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+        glSamplerParameteri(shadowComparison, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+        glSamplerParameterfv(shadowComparison, GL_TEXTURE_BORDER_COLOR, borderColor);
+    }
 
     glBindFramebuffer(GL_FRAMEBUFFER, shadowFBO);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadowMap, 0);
@@ -582,6 +713,35 @@ void spawnRainParticle(const glm::vec3& position, const glm::vec3& velocity, flo
     particle.kind = kind;
 }
 
+static void emitKerbSparks(float dt) {
+    if ((!carsMoving && !Replay::active()) || sceneWetness() >= .85f) {
+        sparkCarry = {};
+        return;
+    }
+    std::uniform_real_distribution<float> random(0.f, 1.f);
+    for (int c = 0; c < CAR_COUNT; ++c) {
+        const auto& car = Replay::sceneCars()[c];
+        if (car.retired || car.speed < 24.f || (scenePhase() == SessionPhase::Qualifying && c != selectedDriver)) {
+            sparkCarry[c] = {};
+            continue;
+        }
+        for (int w = 0; w < 4; ++w) {
+            float& carry = sparkCarry[c][w];
+            if (car.tires[w].contact != TrackSurface::Kerb) { carry = 0.f; continue; }
+            carry += std::min(dt, .05f) * (car.speed - 20.f) * 1.65f * (1.f - sceneWetness());
+            const glm::vec3 hub(car.wheelTransforms[w][3]);
+            const glm::vec3 up(car.renderPose[1]), forward(car.renderPose[0]), side(car.renderPose[2]);
+            const glm::vec3 origin = hub - up * (WHEEL_RADIUS * car.scale - .07f) - forward * .22f;
+            while (carry >= 1.f) {
+                carry -= 1.f;
+                const auto velocity = forward * (car.speed * (.12f + .3f * random(sparkRandom)))
+                                    + side * (6.f * random(sparkRandom) - 3.f) + up * (1.f + 2.8f * random(sparkRandom));
+                spawnRainParticle(origin, velocity, .13f + .20f * random(sparkRandom), .095f, 2.f);
+            }
+        }
+    }
+}
+
 void updateRainParticles(float dt) {
     for (RainParticle& particle : rainParticles) {
         if (particle.life <= 0.0f) continue;
@@ -590,7 +750,7 @@ void updateRainParticles(float dt) {
         particle.velocity.y -= 9.81f * dt;
         particle.velocity *= std::exp(-1.2f * dt);
         particle.position += particle.velocity * dt;
-        if (particle.position.y < 0.02f) {
+        if (particle.kind < 1.5f && particle.position.y < 0.02f) {
             particle.position.y = 0.02f;
             particle.velocity.y = std::abs(particle.velocity.y) * 0.15f;
             particle.velocity.x *= 0.7f;
@@ -598,6 +758,7 @@ void updateRainParticles(float dt) {
         }
     }
 
+    emitKerbSparks(dt);
     if (sceneWetness() < 0.02f || (!carsMoving && !Replay::active())) {
         sprayAccumulator.fill(0.0f);
         return;
@@ -670,6 +831,7 @@ void drawFullscreenQuad() {
 
 namespace {
 gps::Shader ssaoShader, aoResolveShader, fogResolveShader;
+gps::Shader lumaShader, exposureAdaptShader;
 gps::Shader occlusionShader;
 using QuerySet = std::array<GLuint, CAR_COUNT + TEAM_COUNT>;
 QuerySet occlusionQueries[2]{}; // main and planar views
@@ -731,6 +893,11 @@ static GLuint taaDepthTex[2] = {0, 0};
 static GLuint taauPrepFBO = 0;
 static GLuint taauPrepBoxMinTex = 0, taauPrepBoxMaxTex = 0;
 static GLuint postLdrFBO = 0, postLdrTex = 0;
+static GLuint lumaFBO = 0, lumaTex = 0;
+static GLuint exposureFBO[2] = {0, 0}, exposureTex[2] = {0, 0};
+static int exposureWrite = 0;
+static bool exposureReset = true;
+static float currentFrameDt = 1.0f / 60.0f;
 static glm::vec2 currentJitterPixels(0.0f);
 static glm::mat4 currentBaseProjection(1.0f);
 static glm::mat4 currentUnjitteredVP(1.0f);
@@ -771,6 +938,12 @@ void destroyPostProcessFBOs() {
     if (taauPrepBoxMaxTex) { glDeleteTextures(1, &taauPrepBoxMaxTex); taauPrepBoxMaxTex = 0; }
     if (postLdrFBO) { glDeleteFramebuffers(1, &postLdrFBO); postLdrFBO = 0; }
     if (postLdrTex) { glDeleteTextures(1, &postLdrTex); postLdrTex = 0; }
+    if (lumaFBO) { glDeleteFramebuffers(1, &lumaFBO); lumaFBO = 0; }
+    if (lumaTex) { glDeleteTextures(1, &lumaTex); lumaTex = 0; }
+    for (int i = 0; i < 2; ++i) {
+        if (exposureFBO[i]) { glDeleteFramebuffers(1, &exposureFBO[i]); exposureFBO[i] = 0; }
+        if (exposureTex[i]) { glDeleteTextures(1, &exposureTex[i]); exposureTex[i] = 0; }
+    }
 }
 
 // shortcut: HDR targets are single-sample (no MSAA); TAA hides most edge aliasing.
@@ -885,6 +1058,35 @@ void createPostProcessFBOs(int nativeWidth, int nativeHeight) {
         glClearBufferfv(GL_COLOR, 1, farDepth);
     }
     makeColorTarget(postLdrFBO, postLdrTex, nativeWidth, nativeHeight, "postLdrFBO", GL_RGB10_A2);
+
+    // 64x64 log2-luminance downsample target with mipmaps + 1x1 eye-adaptation ping-pong FBOs.
+    glGenFramebuffers(1, &lumaFBO);
+    glBindFramebuffer(GL_FRAMEBUFFER, lumaFBO);
+    glGenTextures(1, &lumaTex);
+    glBindTexture(GL_TEXTURE_2D, lumaTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG16F, 64, 64, 0, GL_RG, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, lumaTex, 0);
+    checkFramebufferComplete("lumaFBO");
+
+    for (int i = 0; i < 2; ++i) {
+        glGenFramebuffers(1, &exposureFBO[i]);
+        glBindFramebuffer(GL_FRAMEBUFFER, exposureFBO[i]);
+        glGenTextures(1, &exposureTex[i]);
+        glBindTexture(GL_TEXTURE_2D, exposureTex[i]);
+        const float initialExp = 1.0f;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, 1, 1, 0, GL_RED, GL_FLOAT, &initialExp);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, exposureTex[i], 0);
+        checkFramebufferComplete(i == 0 ? "exposureFBO[0]" : "exposureFBO[1]");
+    }
+    exposureWrite = 0;
+    exposureReset = true;
 
     // Compact 2x GL_RGBA8 (8 bytes/pixel) render-resolution TAAU pre-pass FBO.
     glGenFramebuffers(1, &taauPrepFBO);
@@ -1065,6 +1267,7 @@ static void renderFog(const glm::mat4& invVP, const glm::vec3& eye, GLuint color
 }
 
 void postProcess() {
+    const bool resetMeter = exposureReset || taaFirstFrame;
     glDisable(GL_DEPTH_TEST);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     glm::mat4 currentVP = renderProjection * view;
@@ -1231,6 +1434,39 @@ void postProcess() {
     }
 
     Performance::pass(Performance::Composite);
+    // GPU eye adaptation: 64x64 log2-luminance mipmap pyramid -> 1x1 smooth exposure target.
+    GLuint adaptedExposureTex = exposureTex[1 - exposureWrite];
+    if (autoExposureEnabled) {
+        glBindFramebuffer(GL_FRAMEBUFFER, lumaFBO);
+        glViewport(0, 0, 64, 64);
+        lumaShader.useShaderProgram();
+        glUniform2i(lumaShader.getUniformLocation("sceneSize"), sceneSize.x, sceneSize.y);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, sceneTex);
+        drawFullscreenQuad();
+
+        glBindTexture(GL_TEXTURE_2D, lumaTex);
+        glGenerateMipmap(GL_TEXTURE_2D);
+
+        int expWrite = exposureWrite;
+        glBindFramebuffer(GL_FRAMEBUFFER, exposureFBO[expWrite]);
+        glViewport(0, 0, 1, 1);
+        exposureAdaptShader.useShaderProgram();
+        glUniform1f(exposureAdaptShader.getUniformLocation("dt"), currentFrameDt);
+        glUniform1f(exposureAdaptShader.getUniformLocation("reset"), resetMeter ? 1.0f : 0.0f);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, lumaTex);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, exposureTex[1 - expWrite]);
+        drawFullscreenQuad();
+
+        adaptedExposureTex = exposureTex[expWrite];
+        exposureWrite = 1 - expWrite;
+        exposureReset = false;
+    } else {
+        exposureReset = true;
+    }
+
     // Composite: adaptive 1/3/5/8-tap motion blur, bloom and ACES tone mapping.
     // Route through compact 32-bit GL_RGB10_A2 postLdrFBO only when CAS sharpening is enabled.
     const bool useCas = Graphics::sharpening > 0.001f;
@@ -1243,6 +1479,7 @@ void postProcess() {
     glUniform2i(postShader.getUniformLocation("sceneSize"), sceneSize.x, sceneSize.y);
     glUniform2i(postShader.getUniformLocation("outputSize"), fbWidth, fbHeight);
     glUniform1f(postExposureLoc, exposure);
+    glUniform1f(postShader.getUniformLocation("autoExposure"), autoExposureEnabled ? 1.0f : 0.0f);
     glUniform1f(postBloomStrengthLoc, bloomEnabled ? bloomStrength : 0.0f);
     glUniform1f(postMotionBlurLoc, motionBlurStrength);
     glActiveTexture(GL_TEXTURE0);
@@ -1254,6 +1491,8 @@ void postProcess() {
     glActiveTexture(GL_TEXTURE4);
     glBindTexture(GL_TEXTURE_2D, hdrVelocityTex);
     glUniform1i(postVelocityLoc, 4);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, adaptedExposureTex);
     drawFullscreenQuad();
 
     if (useCas) {
@@ -1376,6 +1615,11 @@ void initOpenGLState() {
 }
 
 void destroyOcclusionResources() {
+    glDeleteSamplers(1, &shadowComparison);
+    shadowComparison = 0;
+    glDeleteTextures(1, &rubberMap);
+    rubberMap = 0;
+    resetRubber = true;
     for (auto& queries : occlusionQueries) {
         glDeleteQueries(queries.size(), queries.data());
         queries.fill(0);
@@ -1411,6 +1655,8 @@ void initShaders() {
     taauShader.loadShader("shaders/postprocess.vert", "shaders/taau.frag");
     taauDirectShader.loadShader("shaders/postprocess.vert", "shaders/taau.frag", "#define TAAU_DIRECT");
     casShader.loadShader("shaders/postprocess.vert", "shaders/cas.frag");
+    lumaShader.loadShader("shaders/postprocess.vert", "shaders/luma_downsample.frag");
+    exposureAdaptShader.loadShader("shaders/postprocess.vert", "shaders/exposure_adapt.frag");
     fogResolveShader.loadShader("shaders/postprocess.vert", "shaders/fog_resolve.frag");
     volumetricShader.loadShader("shaders/postprocess.vert", "shaders/volumetric.frag");
     postShader.loadShader("shaders/postprocess.vert", "shaders/postprocess.frag");
@@ -1475,6 +1721,13 @@ void initUniforms() {
     casShader.useShaderProgram();
     glUniform1i(casShader.getUniformLocation("image"), 0);
 
+    lumaShader.useShaderProgram();
+    glUniform1i(lumaShader.getUniformLocation("sceneTexture"), 0);
+
+    exposureAdaptShader.useShaderProgram();
+    glUniform1i(exposureAdaptShader.getUniformLocation("lumaTexture"), 0);
+    glUniform1i(exposureAdaptShader.getUniformLocation("prevExposureTexture"), 1);
+
     volumetricShader.useShaderProgram();
     glUniform1i(volumetricShader.getUniformLocation("shadowMap"), 0);
     glUniform1i(volumetricShader.getUniformLocation("noiseVolume"), 1);
@@ -1502,6 +1755,7 @@ void initUniforms() {
     glUniform1i(postBloomLoc, 1);
     glUniform1i(postDepthLoc, 3);
     glUniform1i(postVelocityLoc, 4);
+    glUniform1i(postShader.getUniformLocation("exposureTexture"), 5);
 
     updateProjection(myWindow.getWindowDimensions().width, myWindow.getWindowDimensions().height);
 }
@@ -1512,6 +1766,7 @@ using RigidGroup = std::array<glm::mat4, 4>;
 // stays inside its car or team occlusion query and shares a single material.
 struct VisibleGroup {
     RigidGroup pose, previous;
+    std::array<int,4> source{};
     int count = 0;
     VisibleGroup(const gps::Model3D& model, const glm::mat4& vp, const RigidGroup& transforms,
                  const RigidGroup* history, gps::CullingStats& stats) {
@@ -1519,6 +1774,7 @@ struct VisibleGroup {
         stats.totalTriangles += transforms.size() * triangles;
         for (size_t i = 0; i < transforms.size(); ++i) {
             if (frustumCullingEnabled && !gps::Frustum(vp * transforms[i]).intersects(model.localBounds())) continue;
+            source[count] = int(i);
             pose[count] = transforms[i];
             previous[count] = history ? (*history)[i] : transforms[i];
             ++count;
@@ -2044,6 +2300,26 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
         setLightUniforms(*u->shader);
     };
     bindView();
+    if (!mirrored) {
+        // Only the regular program draws asphalt. Pack visible nearby cars.
+        static_assert(CAR_COUNT <= 20, "Match contact array size in scene.frag");
+        std::array<glm::vec4, CAR_COUNT> centres, axes;
+        int n = 0;
+        for (int c = 0; c < CAR_COUNT; ++c) {
+            if (!opaqueCar(c)) continue;
+            const auto& car = Replay::sceneCars()[c];
+            const glm::vec3 centre(car.renderPose[3]);
+            float distance = glm::length(centre - eye);
+            if (distance >= 85.f || car.scale <= 0.f) continue;
+            centres[n] = glm::vec4(centre, 1.f / car.scale);
+            axes[n++] = glm::vec4(glm::vec3(car.renderPose[0]), 1.f - glm::smoothstep(50.f, 85.f, distance));
+        }
+        glUniform1i(u->shader->getUniformLocation("contactCount"), n);
+        if (n) {
+            glUniform4fv(u->shader->getUniformLocation("contactCentre[0]"), n, glm::value_ptr(centres[0]));
+            glUniform4fv(u->shader->getUniformLocation("contactAxis[0]"), n, glm::value_ptr(axes[0]));
+        }
+    }
     auto beginFade = [&]() {
         u = &fading;
         if (!fadeReady) {
@@ -2066,6 +2342,7 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
     glActiveTexture(GL_TEXTURE5);
     glBindTexture(GL_TEXTURE_2D, detailNormalMap);
     glActiveTexture(GL_TEXTURE8);
+    glBindSampler(8, shadowComparison);
     glBindTexture(GL_TEXTURE_2D, shadowMap);
     glActiveTexture(GL_TEXTURE0);
 
@@ -2094,6 +2371,10 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
             lastSurface = surface;
             lastParallax = parallax;
             glUniform1f(u->parallaxStrengthLoc, parallaxEnabled ? parallax : 0.0f);
+            const bool road = surface == Surface::Asphalt && lapLength > 0;
+            const bool monaco = road && monacoRoad();
+            glUniform2f(u->shader->getUniformLocation("roadUVScale"),
+                        road ? (monaco ? 6.f / 3340.f : 6.f / lapLength) : 0.f, monaco ? 1.f : 0.f);
             glUniform1f(u->reflectionStrengthLoc, surface == Surface::Asphalt ? reflectionStrength : 0.f);
             glUniform1i(u->roughnessSurfaceLoc, surface == Surface::Matte || roughnessMappingEnabled
                         ? static_cast<int>(surface) : 0);
@@ -2120,9 +2401,20 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
         }
         if (stats.submittedTriangles != before) ++stats.models;
     };
+    auto wheelVisuals = [&](const CarState& car, int wheel, const VisibleGroup* group) {
+        glm::vec4 wear(0.f), heat(0.f);
+        for (int j = 0; j < (group ? group->count : 1); ++j) {
+            const int w = group ? group->source[j] : wheel;
+            wear[j] = car.tires[w].wear;
+            heat[j] = car.brakeHeat[w];
+        }
+        glUniform4fv(u->shader->getUniformLocation("brakeHeat"), 1, glm::value_ptr(heat));
+        glUniform4fv(u->shader->getUniformLocation("tyreWear"), 1, glm::value_ptr(wear));
+    };
     auto drawGroup = [&](gps::Model3D& model, const RigidGroup& poses, const RigidGroup* history,
-                         const glm::vec3& color, float mix) {
+                        const glm::vec3& color, float mix, const CarState* wheels = nullptr) {
         VisibleGroup group(model, viewProjection, poses, history, stats);
+        if (wheels && group.count) wheelVisuals(*wheels, 0, &group);
         if (group.count)
             drawLit(model, group.pose[0], color, mix, 0, glm::vec3(0), nullptr, Surface::Plain, nullptr, &group);
     };
@@ -2178,6 +2470,7 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
             glUniform3f(u->normalDetailLoc, 0, 0, 0);
             glUniform1i(u->roughnessSurfaceLoc, static_cast<int>(Surface::Matte));
             glUniform1f(u->reflectionStrengthLoc, 0.f);
+            glUniform2f(u->shader->getUniformLocation("roadUVScale"), 0.f, 0.f);
             glUniform2f(u->clearCoatLoc, 0.f, 0.f);
             drawPines(*u->shader, batches, upload);
             glUniform1i(u->sceneUseInstancingLoc, 0);
@@ -2271,11 +2564,12 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
         drawDetail(carLevels[c], [&](int level) {
             if (level) {
                 drawGroup(wheelModel(level, 0), state.wheelTransforms,
-                          !ghost && prevCarValid[c] ? &prevCarWheels[c] : nullptr, tireColor, -.95f);
+                          !ghost && prevCarValid[c] ? &prevCarWheels[c] : nullptr, tireColor, -.95f, &state);
                 return;
             }
             for (int i = 0; i < 4; ++i) {
                 const auto* previous = (!ghost && prevCarValid[c]) ? &prevCarWheels[c][i] : nullptr;
+                wheelVisuals(state, i, nullptr);
                 drawLit(wheelModel(level, i), state.wheelTransforms[i], tireColor, -.95f, 0, glm::vec3(0), previous);
             }
         });
@@ -2308,7 +2602,7 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
 
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE0);
-    if (mirrored) return;
+    if (mirrored) { glBindSampler(8, 0); return; }
 
     if (useAO) {
         Performance::pass(Performance::AO);
@@ -2340,12 +2634,15 @@ void renderWorld(const glm::mat4& cameraView, const glm::vec3& eye, const glm::m
     }
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE0);
+    glBindSampler(8, 0);
     mainViewStats = stats;
     glUniform3fv(u->emissiveColorLoc, 1, glm::value_ptr(glm::vec3(0.0f)));
 }
 }
 
 void renderScene(float dt) {
+    currentFrameDt = dt;
+    updateRubber();
     // Rebuild once at the frame boundary after applying settings or resizing.
     if (allocatedShadowSize != Graphics::preset().shadowSize) initShadowResources();
     if (allocatedQuality != Graphics::quality ||

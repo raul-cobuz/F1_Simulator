@@ -396,6 +396,13 @@ void updateTires(CarState& car, const TireWork& work, float dt) {
             ? -longitudinal * (front ? 1.0f : 0.55f)
             : longitudinal * (front ? 0.18f : 1.0f);
         float slip = glm::clamp(front ? work.frontSlip : work.rearSlip, 0.0f, 2.0f);
+        // Visual heat follows braking power and survives tyre changes.
+        const float bias = car.setup.brakeBias * .01f;
+        const float power = car.brakeTelemetry * glm::clamp(work.speed / 55.f, 0.f, 1.4f);
+        const float cooling = .26f + .24f * motion + .55f * wetness;
+        const float decay = std::exp(-cooling * dt);
+        const float heating = power * (front ? bias : 1.f - bias) * 1.6f;
+        car.brakeHeat[wheel] = glm::clamp(car.brakeHeat[wheel] * decay + heating * (1.f - decay) / cooling, 0.f, 1.f);
         bool offTrack = tire.contact == TrackSurface::OffTrack;
         if (tire.contact == TrackSurface::Kerb) (right ? kerbRight : kerbLeft) += 0.5f;
 

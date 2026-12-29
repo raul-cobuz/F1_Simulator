@@ -362,6 +362,7 @@ struct CarState {
     double fuelAdviceAt = -1e9;       // last fuel-target radio call
     float audioSlip = 0, audioThrottle = 0;
     float brakeTelemetry = 0;
+    std::array<float, 4> brakeHeat{}; // Normalized visual disc temperature.
     float distance = 0.0f;
     float yaw = 0.0f;
     std::array<float, 4> wheelSpin{};
@@ -486,7 +487,7 @@ struct RainParticle {
     float life = 0.0f;
     float maxLife = 1.0f;
     float size = 0.3f;
-    float kind = 0.0f; // 0 = splash, 1 = tire spray
+    float kind = 0.0f; // 0 = splash, 1 = tire spray, 2 = kerb spark
 };
 inline constexpr int MAX_RAIN_PARTICLES = 3000;
 
