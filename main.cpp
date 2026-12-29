@@ -192,6 +192,10 @@ int main(int argc, char** argv) {
         if (capture) captureDir = fs::absolute(captureDir);
         locateResources();
         const bool loaded = (!benchmark && !capture) ? Graphics::loadSettings() : false;
+        if (!benchmark && !capture) {
+            personalRecords.autosavePath = "records.json";
+            personalRecords.load("records.json");
+        }
         if (hasQuality) Graphics::apply(quality, hasPercent ? percent : Graphics::manualScale);
         else if (!loaded) Graphics::apply(quality, percent);
         Graphics::Scaling finalScaling = Graphics::scaling;
@@ -294,6 +298,7 @@ int main(int argc, char** argv) {
             updateCamera(deltaTime);
         }
         updateRaceAudio(deltaTime);
+        updateGamepadRumble(deltaTime);
         renderScene(deltaTime);
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -318,6 +323,7 @@ int main(int argc, char** argv) {
             renderPauseMenu();
         }
         Performance::display();
+        updateUiAudioFeedback();
         ImGui::Render();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, fbWidth, fbHeight);
@@ -334,6 +340,7 @@ int main(int argc, char** argv) {
     }
 
     if (!hasCliGraphicsOverride) Graphics::saveSettings();
+    if (!benchmark && !capture && !personalRecords.autosavePath.empty()) personalRecords.save();
     cleanup();
 
     return EXIT_SUCCESS;

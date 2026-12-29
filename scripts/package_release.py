@@ -1,6 +1,7 @@
 """Pack the built Linux and Windows simulators without local runtime files."""
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import zipfile
 
@@ -13,11 +14,11 @@ def tracked(folder):
         ["git", "ls-files", "-z", "--", folder], cwd=ROOT, text=True
     )
     for name in paths.split("\0"):
-        if name and Path(name).name.lower() not in {"settings.json", "imgui.ini"}:
+        if name and Path(name).name.lower() not in {"settings.json", "records.json", "imgui.ini"}:
             yield ROOT / name
 
 
-def package():
+def package(linux_only=False):
     shared = {}
     for folder in ("models", "tracks", "licente"):
         for path in tracked("Simulator/" + folder):
@@ -31,13 +32,19 @@ def package():
     linux = {**shared, "opengl_app": SIM / "opengl_app", "PORNIRE.txt": SIM / "PORNIRE.txt"}
     for path in tracked("Simulator/lib"):
         linux[path.relative_to(SIM).as_posix()] = path
-    # Validate both builds before opening either existing release for writing.
-    for path in [*linux.values(), ROOT / "opengl_app.exe"]:
+    # Validate requested builds before opening either existing release for writing.
+    required_files = list(linux.values())
+    if not linux_only:
+        required_files.append(ROOT / "opengl_app.exe")
+    for path in required_files:
         if not path.is_file() or path.is_symlink():
             raise FileNotFoundError(f"Expected regular release file {path}")
     with tarfile.open(ROOT / "Simulator-Linux-x86_64.tar.gz", "w:gz") as archive:
         for name, path in linux.items():
             archive.add(path, "Simulator/" + name, recursive=False)
+
+    if linux_only:
+        return
 
     guide = (SIM / "PORNIRE.txt").read_text(encoding="utf-8")
     guide = guide.replace("Linux x86-64", "Windows x64").replace("dosarul Simulator", "dosarul F1 Simulator")
@@ -50,4 +57,4 @@ def package():
 
 
 if __name__ == "__main__":
-    package()
+    package(linux_only="--linux-only" in sys.argv[1:])

@@ -282,6 +282,38 @@ int main() {
     checkNear(GamepadState::shapeAxis(0.05f, 0.08f, 1.45f), 0.0f, 1e-6f, "deadzone zeroes small stick noise");
     checkNear(GamepadState::normalizeTrigger(1.0f, 0.04f), 1.0f, 1e-5f, "full trigger normalizes to 1");
 
+    // InputBindings remap and restore defaults cleanly.
+    InputBindings bindings;
+    check(bindings.key(InputAction::Throttle) == GLFW_KEY_W, "default throttle key is W");
+    check(bindings.button(InputAction::Drs) == GLFW_GAMEPAD_BUTTON_Y, "default DRS button is Y");
+    bindings.keys[static_cast<size_t>(InputAction::Drs)] = GLFW_KEY_E;
+    bindings.gamepadButtons[static_cast<size_t>(InputAction::Upshift)] = GLFW_GAMEPAD_BUTTON_X;
+    check(bindings.key(InputAction::Drs) == GLFW_KEY_E, "custom key binding updates");
+    check(bindings.button(InputAction::Upshift) == GLFW_GAMEPAD_BUTTON_X, "custom gamepad binding updates");
+    bindings.resetDefaults();
+    check(bindings.key(InputAction::Drs) == GLFW_KEY_Q, "resetDefaults restores DRS key");
+    check(bindings.button(InputAction::Upshift) == GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER, "resetDefaults restores upshift button");
+
+    // RecordsStore tracks personal bests per circuit and compound and persists JSON.
+    RecordsStore store;
+    const std::array<double, 3> sFast{{24.1, 28.5, 25.0}};
+    const std::array<double, 3> sSlow{{25.0, 29.0, 25.5}};
+    check(store.recordLap("Autodromo Nazionale Monza", 0, 77.6, sFast, false, "LEC"), "first soft lap sets PB");
+    check(!store.recordLap("Autodromo Nazionale Monza", 0, 79.5, sSlow, false, "LEC"), "slower soft lap does not overwrite PB");
+    check(store.recordLap("Autodromo Nazionale Monza", 1, 78.2, sSlow, false, "HAM"), "faster medium lap sets compound PB");
+    int bestComp = -1;
+    LapRecord overall = store.overallBest("Autodromo Nazionale Monza", &bestComp);
+    check(bestComp == 0 && std::fabs(overall.lapTime - 77.6) < 1e-6, "overallBest finds fastest compound");
+    const std::filesystem::path tmpRecords = std::filesystem::temp_directory_path() / "f1_sim_test_records.json";
+    check(store.save(tmpRecords), "RecordsStore saves JSON");
+    RecordsStore loadedStore;
+    check(loadedStore.load(tmpRecords), "RecordsStore loads JSON");
+    LapRecord reloaded = loadedStore.overallBest("Autodromo Nazionale Monza", &bestComp);
+    check(bestComp == 0 && std::fabs(reloaded.lapTime - 77.6) < 1e-6 && reloaded.driver == "LEC",
+          "reloaded record preserves lap time and driver");
+    std::error_code ec;
+    std::filesystem::remove(tmpRecords, ec);
+
     if (failures == 0) {
         std::printf("All core unit tests passed.\n");
     }

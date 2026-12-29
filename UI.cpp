@@ -228,6 +228,14 @@ void renderLiveTiming() {
         ImGui::SameLine();
         ImGui::TextDisabled("|  Last Lap %s", formatLapTime(focus.lastLap).c_str());
         ImGui::TextColored(purple, "Session Best %s", formatLapTime(sessionBestLap).c_str());
+        int allTimeCompound = -1;
+        LapRecord allTimeRec = personalRecords.overallBest(circuitCatalog()[selectedCircuit].name, &allTimeCompound);
+        if (std::isfinite(allTimeRec.lapTime)) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("|  All-Time PB %s (%s)",
+                                formatLapTime(allTimeRec.lapTime).c_str(),
+                                TIRE_COMPOUNDS[std::clamp(allTimeCompound, 0, 4)].name);
+        }
         ImGui::SameLine();
         double delta = liveLapDelta(focus);
         if (std::isfinite(delta)) {
@@ -934,8 +942,132 @@ void renderUI() {
         ImGui::SliderFloat("Steering deadzone", &gamepad.deadzone, 0.0f, 0.25f, "%.2f");
         ImGui::SliderFloat("Steering curve", &gamepad.linearity, 1.0f, 2.5f, "%.2f");
         ImGui::Checkbox("Invert pedals", &gamepad.invertPedals);
+        ImGui::Checkbox("Controller rumble", &gamepad.rumbleEnabled);
+        if (gamepad.rumbleEnabled) {
+            ImGui::SliderFloat("Rumble strength", &gamepad.rumbleStrength, 0.0f, 1.0f, "%.2f");
+            if (gamepad.connected) {
+                ImGui::TextDisabled("Motors: Low %.0f%% | High %.0f%%",
+                                    gamepad.rumbleLow * 100.f, gamepad.rumbleHigh * 100.f);
+            }
+        }
         ImGui::EndDisabled();
-        ImGui::TextDisabled("LB/RB: Gears | Y: DRS | A: ERS | B: Handbrake/Clutch | X: Pit Lim");
+
+        ImGui::Separator();
+        ImGui::TextUnformatted("Key & Controller Bindings");
+        if (gamepad.captureAction >= 0) {
+            ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.28f, 1.0f),
+                               gamepad.captureIsGamepad
+                                   ? "Press a controller button for %s (Esc to cancel)..."
+                                   : "Press a key for %s (Esc to cancel)...",
+                               InputBindings::actionName(static_cast<InputAction>(gamepad.captureAction)));
+        }
+        if (ImGui::BeginTable("InputRemapTable", 3,
+                              ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 1.15f);
+            ImGui::TableSetupColumn("Keyboard", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+            ImGui::TableSetupColumn("Gamepad", ImGuiTableColumnFlags_WidthFixed, 106.0f);
+            ImGui::TableHeadersRow();
+            for (int i = 0; i < static_cast<int>(InputBindings::ACTION_COUNT); ++i) {
+                InputAction action = static_cast<InputAction>(i);
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(InputBindings::actionName(action));
+
+                ImGui::TableSetColumnIndex(1);
+                if (gamepad.bindings.keyRebindable(action)) {
+                    bool capKb = (gamepad.captureAction == i && !gamepad.captureIsGamepad);
+                    char kbLabel[48];
+                    std::snprintf(kbLabel, sizeof(kbLabel), "%s##kb%d",
+                                  capKb ? "..." : InputBindings::keyName(gamepad.bindings.key(action)), i);
+                    if (ImGui::Button(kbLabel, ImVec2(-1.0f, 0.0f))) {
+                        gamepad.captureAction = capKb ? -1 : i;
+                        gamepad.captureIsGamepad = false;
+                    }
+                } else {
+                    ImGui::TextDisabled("Esc");
+                }
+
+                ImGui::TableSetColumnIndex(2);
+                if (gamepad.bindings.buttonRebindable(action)) {
+                    bool capGp = (gamepad.captureAction == i && gamepad.captureIsGamepad);
+                    char gpLabel[48];
+                    std::snprintf(gpLabel, sizeof(gpLabel), "%s##gp%d",
+                                  capGp ? "..." : InputBindings::gamepadButtonName(gamepad.bindings.button(action)), i);
+                    if (ImGui::Button(gpLabel, ImVec2(-1.0f, 0.0f))) {
+                        gamepad.captureAction = capGp ? -1 : i;
+                        gamepad.captureIsGamepad = true;
+                    }
+                } else {
+                    ImGui::TextDisabled("Analog");
+                }
+            }
+            ImGui::EndTable();
+        }
+        if (ImGui::Button("Reset Default Bindings")) {
+            gamepad.bindings.resetDefaults();
+            gamepad.captureAction = -1;
+        }
+    }
+    if (ImGui::CollapsingHeader("Lap Records & Leaderboard")) {
+        const auto& catalog = circuitCatalog();
+        static int recCircuit = -1;
+        if (recCircuit < 0 || recCircuit >= static_cast<int>(catalog.size())) recCircuit = selectedCircuit;
+        if (ImGui::BeginCombo("Circuit##Records", catalog[recCircuit].name.c_str())) {
+            for (int c = 0; c < static_cast<int>(catalog.size()); ++c) {
+                if (ImGui::Selectable(catalog[c].name.c_str(), c == recCircuit)) recCircuit = c;
+            }
+            ImGui::EndCombo();
+        }
+        const std::string& recName = catalog[recCircuit].name;
+        int bestComp = -1;
+        LapRecord bestAll = personalRecords.overallBest(recName, &bestComp);
+        if (std::isfinite(bestAll.lapTime)) {
+            ImGui::TextColored(ImVec4(0.84f, 0.54f, 1.0f, 1.0f), "Track Record: %s (%s | %s)",
+                               formatLapTime(bestAll.lapTime).c_str(),
+                               TIRE_COMPOUNDS[std::clamp(bestComp, 0, 4)].name,
+                               bestAll.driver.empty() ? "--" : bestAll.driver.c_str());
+        } else {
+            ImGui::TextDisabled("No recorded flying laps yet for %s", recName.c_str());
+        }
+        if (ImGui::BeginTable("PersonalRecordsTable", 6,
+                              ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Compound", ImGuiTableColumnFlags_WidthStretch, 1.25f);
+            ImGui::TableSetupColumn("Best Lap", ImGuiTableColumnFlags_WidthFixed, 72.0f);
+            ImGui::TableSetupColumn("S1", ImGuiTableColumnFlags_WidthFixed, 54.0f);
+            ImGui::TableSetupColumn("S2", ImGuiTableColumnFlags_WidthFixed, 54.0f);
+            ImGui::TableSetupColumn("S3", ImGuiTableColumnFlags_WidthFixed, 54.0f);
+            ImGui::TableSetupColumn("Cond", ImGuiTableColumnFlags_WidthFixed, 38.0f);
+            ImGui::TableHeadersRow();
+            auto it = personalRecords.circuits.find(recName);
+            for (int c = 0; c < 5; ++c) {
+                const auto& comp = TIRE_COMPOUNDS[c];
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextColored(ImVec4(comp.color.r, comp.color.g, comp.color.b, 1.0f), "%s", comp.name);
+                if (it != personalRecords.circuits.end() && std::isfinite(it->second[c].lapTime)) {
+                    const LapRecord& r = it->second[c];
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::TextUnformatted(formatLapTime(r.lapTime).c_str());
+                    for (int s = 0; s < 3; ++s) {
+                        ImGui::TableSetColumnIndex(2 + s);
+                        if (std::isfinite(r.sectors[s])) ImGui::Text("%.2f", r.sectors[s]);
+                        else ImGui::TextDisabled("--");
+                    }
+                    ImGui::TableSetColumnIndex(5);
+                    ImGui::TextUnformatted(r.wet ? "Wet" : "Dry");
+                } else {
+                    for (int col = 1; col <= 5; ++col) {
+                        ImGui::TableSetColumnIndex(col);
+                        ImGui::TextDisabled("--");
+                    }
+                }
+            }
+            ImGui::EndTable();
+        }
+        if (ImGui::Button("Clear All Lap Records")) {
+            personalRecords.clear();
+        }
     }
     if (ImGui::CollapsingHeader("Driving assists")) {
         ImGui::Checkbox("ABS", &absEnabled);
@@ -1284,10 +1416,10 @@ void renderPowertrainHud() {
     // Throttle (green) & Brake (red) pedal bars
     ImVec2 pPos = ImGui::GetCursorScreenPos();
     float halfW = (barW - 8.0f) * 0.5f;
-    float thr = std::max((gamepad.useKeyboard() && pressedKeys[GLFW_KEY_W]) ? 1.0f : 0.0f,
+    float thr = std::max(gamepad.isKeyDown(InputAction::Throttle) ? 1.0f : 0.0f,
                          gamepad.useGamepad() ? gamepad.throttle : 0.0f);
     float brk = car.speed > 0.3f
-        ? std::max((gamepad.useKeyboard() && pressedKeys[GLFW_KEY_S]) ? 1.0f : 0.0f,
+        ? std::max(gamepad.isKeyDown(InputAction::Brake) ? 1.0f : 0.0f,
                    gamepad.useGamepad() ? gamepad.brake : 0.0f)
         : 0.0f;
     draw->AddRectFilled(pPos, ImVec2(pPos.x + halfW, pPos.y + 6.0f), IM_COL32(28, 34, 30, 255), 2.0f);
@@ -1333,6 +1465,13 @@ void renderGrandPrix() {
             ImGui::EndCombo();
         }
         ImGui::TextDisabled("%.3f km  |  20 Cars / 10 Teams", lapLength / 1000.0f);
+        int menuPbComp = -1;
+        LapRecord menuPb = personalRecords.overallBest(catalog[selectedCircuit].name, &menuPbComp);
+        if (std::isfinite(menuPb.lapTime)) {
+            ImGui::TextColored(ImVec4(0.82f, 0.56f, 1.0f, 1.0f), "Personal Best: %s (%s)",
+                               formatLapTime(menuPb.lapTime).c_str(),
+                               TIRE_COMPOUNDS[std::clamp(menuPbComp, 0, 4)].name);
+        }
         const int fullLaps = catalog[selectedCircuit].fullLaps;
         ImGui::Separator();
         ImGui::Spacing();
@@ -2067,28 +2206,42 @@ void renderGrandPrix() {
             ImVec4 rpmCol = inWindow ? ImVec4(0.32f, 0.96f, 0.54f, 1.0f)
                           : (gridRevs > LAUNCH_OPT_MAX ? ImVec4(1.0f, 0.36f, 0.28f, 1.0f) : ImVec4(0.88f, 0.92f, 0.96f, 1.0f));
             const bool gpLaunch = !gamepad.useKeyboard();
-            const bool clutchHeldNow = (gamepad.useKeyboard() && pressedKeys[GLFW_KEY_LEFT_CONTROL]) ||
+            const bool clutchHeldNow = gamepad.isKeyDown(InputAction::Clutch) ||
                                        (gamepad.useGamepad() && gamepad.clutch);
             const char* gearText = clutchHeldNow ? "1ST (CLUTCH)" : "NEUTRAL";
             ImGui::TextColored(rpmCol, "%s   %.0f RPM", gearText, rpm);
             ImGui::SameLine();
             ImGui::TextDisabled("  |  Optimal 9.4k-11.0k");
 
+            const char* clutchKeyStr = InputBindings::keyName(gamepad.bindings.key(InputAction::Clutch));
+            const char* thrKeyStr = InputBindings::keyName(gamepad.bindings.key(InputAction::Throttle));
+            const char* clutchBtnStr = InputBindings::gamepadButtonName(gamepad.bindings.button(InputAction::Clutch));
             if (phase == SessionPhase::Grid) {
                 if (jumpStartPenalty) {
                     ImGui::TextColored(ImVec4(1.0f, 0.28f, 0.24f, 1.0f), "JUMP START DETECTED (+5s PENALTY)");
                 } else if (manualClutchMode) {
-                    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f),
-                                       gpLaunch ? "Hold B (Clutch)  |  Feather RT in GREEN zone"
-                                                : "Hold Left Ctrl (Clutch)  |  Feather W in GREEN zone");
+                    if (gpLaunch) {
+                        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f),
+                                           "Hold %s (Clutch)  |  Feather RT in GREEN zone", clutchBtnStr);
+                    } else {
+                        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f),
+                                           "Hold %s (Clutch)  |  Feather %s in GREEN zone", clutchKeyStr, thrKeyStr);
+                    }
                 } else {
-                    ImGui::TextUnformatted(gpLaunch ? "Feather RT into GREEN zone  |  Hold B for manual clutch"
-                                                    : "Feather W into GREEN zone  |  Hold Left Ctrl for manual clutch");
+                    if (gpLaunch) {
+                        ImGui::Text("Feather RT into GREEN zone  |  Hold %s for manual clutch", clutchBtnStr);
+                    } else {
+                        ImGui::Text("Feather %s into GREEN zone  |  Hold %s for manual clutch", thrKeyStr, clutchKeyStr);
+                    }
                 }
             } else {
-                ImGui::TextColored(ImVec4(0.30f, 1.0f, 0.50f, 1.0f),
-                                   gpLaunch ? "LIGHTS OUT!  RELEASE B TO LAUNCH!"
-                                            : "LIGHTS OUT!  RELEASE LEFT CTRL TO LAUNCH!");
+                if (gpLaunch) {
+                    ImGui::TextColored(ImVec4(0.30f, 1.0f, 0.50f, 1.0f),
+                                       "LIGHTS OUT!  RELEASE %s TO LAUNCH!", clutchBtnStr);
+                } else {
+                    ImGui::TextColored(ImVec4(0.30f, 1.0f, 0.50f, 1.0f),
+                                       "LIGHTS OUT!  RELEASE %s TO LAUNCH!", clutchKeyStr);
+                }
             }
         } else {
             ImGui::TextColored(ImVec4(0.30f, 1.0f, 0.52f, 1.0f), "LIGHTS OUT AND AWAY WE GO!");
@@ -2475,5 +2628,24 @@ void renderRaceAlertsHud() {
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
     }
+}
+
+void updateUiAudioFeedback() {
+    static SessionPhase lastPhase = SessionPhase::Menu;
+    static bool lastPause = false;
+    static bool lastUiOpen = false;
+    if (!ImGui::GetCurrentContext()) return;
+    if (ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(0)) {
+        RaceAudio::playUiClick(780.0f, 0.9f);
+    } else if (lastPhase != phase) {
+        RaceAudio::playUiClick(phase == SessionPhase::Menu ? 620.0f : 860.0f, 0.75f);
+    } else if (lastPause != pauseMenuOpen) {
+        RaceAudio::playUiClick(pauseMenuOpen ? 640.0f : 840.0f, 0.75f);
+    } else if (lastUiOpen != showUI) {
+        RaceAudio::playUiClick(showUI ? 800.0f : 660.0f, 0.65f);
+    }
+    lastPhase = phase;
+    lastPause = pauseMenuOpen;
+    lastUiOpen = showUI;
 }
 

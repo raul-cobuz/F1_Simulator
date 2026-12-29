@@ -826,6 +826,17 @@ void updateRaceTiming(double dt) {
                     timing.bestTrace = timing.lapTrace;
                     sessionBestLap = std::min(sessionBestLap, timing.bestLap);
                 }
+                if (&car == &cars[focusedCar] && timing.lastLap > 10.0 &&
+                    !car.pitStopActive && car.pitRoute == PitRoute::Racing && !car.retired && !car.disqualified) {
+                    std::array<double, 3> secs{{
+                        timing.sectors[0].last, timing.sectors[1].last, timing.sectors[2].last
+                    }};
+                    const std::string& circName = circuitCatalog()[selectedCircuit].name;
+                    if (personalRecords.recordLap(circName, car.tireCompound, timing.lastLap, secs,
+                                                  trackWetness > 0.08f, CAR_SETUPS[focusedCar].driverCode)) {
+                        radioChannel.queue(RadioTopic::Lap, "New all-time personal best for this compound!", 6.0);
+                    }
+                }
                 if (!neutralised() && car.lapFuelNormalKg > 0.15f) {
                     car.fuelPerLapEstimate = car.fuelPerLapEstimate <= 0.0f
                         ? car.lapFuelNormalKg

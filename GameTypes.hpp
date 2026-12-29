@@ -360,7 +360,7 @@ struct CarState {
     bool lowFuelWarned = false;
     bool criticalFuelWarned = false;
     double fuelAdviceAt = -1e9;       // last fuel-target radio call
-    float audioSlip = 0, audioThrottle = 0;
+    float audioSlip = 0, audioThrottle = 0, audioImpact = 0;
     float brakeTelemetry = 0;
     std::array<float, 4> brakeHeat{}; // Normalized visual disc temperature.
     float distance = 0.0f;

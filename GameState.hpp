@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -238,9 +240,49 @@ extern std::mt19937 rng;
 extern std::uniform_real_distribution<float> random01;
 
 // Input / camera / audio / UI globals.
+enum class InputAction : int {
+    Throttle = 0,
+    Brake,
+    SteerLeft,
+    SteerRight,
+    Handbrake,
+    Clutch,
+    Upshift,
+    Downshift,
+    Drs,
+    Ers,
+    PitLimiter,
+    CameraCycle,
+    Pause,
+    Count
+};
+
+struct InputBindings {
+    static constexpr size_t ACTION_COUNT = static_cast<size_t>(InputAction::Count);
+    std::array<int, ACTION_COUNT> keys{};
+    std::array<int, ACTION_COUNT> gamepadButtons{};
+
+    InputBindings() { resetDefaults(); }
+    void resetDefaults();
+    int key(InputAction action) const { return keys[static_cast<size_t>(action)]; }
+    int button(InputAction action) const { return gamepadButtons[static_cast<size_t>(action)]; }
+    bool keyRebindable(InputAction action) const { return action != InputAction::Pause; }
+    bool buttonRebindable(InputAction action) const {
+        return action != InputAction::Throttle && action != InputAction::Brake &&
+               action != InputAction::SteerLeft && action != InputAction::SteerRight;
+    }
+
+    static const char* actionName(InputAction action);
+    static const char* keyName(int glfwKey);
+    static const char* gamepadButtonName(int button);
+};
+
 struct GamepadState {
     enum class InputSource { Auto = 0, Keyboard = 1, Gamepad = 2 };
     InputSource source = InputSource::Auto;
+    InputBindings bindings;
+    int captureAction = -1;
+    bool captureIsGamepad = false;
     bool connected = false;
     bool isGamepad = false;
     int joystickId = -1;
@@ -255,9 +297,15 @@ struct GamepadState {
     float deadzone = 0.08f;
     float linearity = 1.45f;
     bool invertPedals = false;
+    bool rumbleEnabled = true;
+    float rumbleStrength = 0.75f;
+    float rumbleLow = 0.0f;
+    float rumbleHigh = 0.0f;
 
     bool useKeyboard() const { return source != InputSource::Gamepad; }
     bool useGamepad() const { return source != InputSource::Keyboard; }
+    bool isKeyDown(InputAction action) const;
+    bool matchesKeyPress(InputAction action, int glfwKey) const;
 
     static float shapeAxis(float raw, float dz, float gamma) {
         const float mag = std::abs(raw);
@@ -273,6 +321,28 @@ struct GamepadState {
 };
 extern GamepadState gamepad;
 void pollGamepadInput();
+void updateGamepadRumble(float dt);
+void shutdownGamepadRumble();
+
+struct LapRecord {
+    double lapTime = NO_TIME;
+    std::array<double, 3> sectors{{NO_TIME, NO_TIME, NO_TIME}};
+    bool wet = false;
+    std::string driver;
+};
+
+struct RecordsStore {
+    std::map<std::string, std::array<LapRecord, 5>> circuits;
+    std::filesystem::path autosavePath;
+
+    bool recordLap(const std::string& circuit, int compound, double lapTime,
+                   const std::array<double, 3>& sectors, bool wet, const std::string& driver);
+    LapRecord overallBest(const std::string& circuit, int* outCompound = nullptr) const;
+    bool load(const std::filesystem::path& path = "records.json");
+    bool save(const std::filesystem::path& path = "records.json") const;
+    void clear();
+};
+extern RecordsStore personalRecords;
 
 extern GLboolean pressedKeys[1024];
 extern float lastFrameTime;

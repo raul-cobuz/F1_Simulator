@@ -27,3 +27,4 @@ void renderReplayHud();
 void resetBroadcastHistory();
 void sampleBroadcastHistory();
 void renderBroadcastHud();
+void updateUiAudioFeedback();

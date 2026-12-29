@@ -1,4 +1,8 @@
 #include "GameState.hpp"
+#include "json.hpp"
+
+#include <cstdio>
+#include <fstream>
 
 glm::vec3 sceneMin(-230.0f, 0.0f, -150.0f);
 glm::vec3 sceneMax(240.0f, 120.0f, 90.0f);
@@ -237,6 +241,230 @@ std::mt19937 rng(2024);
 std::uniform_real_distribution<float> random01(0.0f, 1.0f);
 
 GamepadState gamepad;
+RecordsStore personalRecords;
+
+void InputBindings::resetDefaults() {
+    keys[static_cast<size_t>(InputAction::Throttle)] = GLFW_KEY_W;
+    keys[static_cast<size_t>(InputAction::Brake)] = GLFW_KEY_S;
+    keys[static_cast<size_t>(InputAction::SteerLeft)] = GLFW_KEY_A;
+    keys[static_cast<size_t>(InputAction::SteerRight)] = GLFW_KEY_D;
+    keys[static_cast<size_t>(InputAction::Handbrake)] = GLFW_KEY_LEFT_SHIFT;
+    keys[static_cast<size_t>(InputAction::Clutch)] = GLFW_KEY_LEFT_CONTROL;
+    keys[static_cast<size_t>(InputAction::Upshift)] = GLFW_KEY_UP;
+    keys[static_cast<size_t>(InputAction::Downshift)] = GLFW_KEY_DOWN;
+    keys[static_cast<size_t>(InputAction::Drs)] = GLFW_KEY_Q;
+    keys[static_cast<size_t>(InputAction::Ers)] = GLFW_KEY_LEFT_ALT;
+    keys[static_cast<size_t>(InputAction::PitLimiter)] = GLFW_KEY_M;
+    keys[static_cast<size_t>(InputAction::CameraCycle)] = GLFW_KEY_V;
+    keys[static_cast<size_t>(InputAction::Pause)] = -1;
+
+    gamepadButtons.fill(-1);
+    gamepadButtons[static_cast<size_t>(InputAction::Handbrake)] = GLFW_GAMEPAD_BUTTON_B;
+    gamepadButtons[static_cast<size_t>(InputAction::Clutch)] = GLFW_GAMEPAD_BUTTON_B;
+    gamepadButtons[static_cast<size_t>(InputAction::Upshift)] = GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER;
+    gamepadButtons[static_cast<size_t>(InputAction::Downshift)] = GLFW_GAMEPAD_BUTTON_LEFT_BUMPER;
+    gamepadButtons[static_cast<size_t>(InputAction::Drs)] = GLFW_GAMEPAD_BUTTON_Y;
+    gamepadButtons[static_cast<size_t>(InputAction::Ers)] = GLFW_GAMEPAD_BUTTON_A;
+    gamepadButtons[static_cast<size_t>(InputAction::PitLimiter)] = GLFW_GAMEPAD_BUTTON_X;
+    gamepadButtons[static_cast<size_t>(InputAction::CameraCycle)] = GLFW_GAMEPAD_BUTTON_BACK;
+    gamepadButtons[static_cast<size_t>(InputAction::Pause)] = GLFW_GAMEPAD_BUTTON_START;
+}
+
+const char* InputBindings::actionName(InputAction action) {
+    switch (action) {
+    case InputAction::Throttle:    return "Throttle";
+    case InputAction::Brake:       return "Brake";
+    case InputAction::SteerLeft:   return "Steer Left";
+    case InputAction::SteerRight:  return "Steer Right";
+    case InputAction::Handbrake:   return "Handbrake";
+    case InputAction::Clutch:      return "Clutch";
+    case InputAction::Upshift:     return "Shift Up";
+    case InputAction::Downshift:   return "Shift Down";
+    case InputAction::Drs:         return "Toggle DRS";
+    case InputAction::Ers:         return "ERS Boost";
+    case InputAction::PitLimiter:  return "Pit Limiter";
+    case InputAction::CameraCycle: return "Cycle Camera";
+    case InputAction::Pause:       return "Pause Menu";
+    default:                       return "Unknown";
+    }
+}
+
+const char* InputBindings::keyName(int key) {
+    if (key < 0) return "Unbound";
+    static char buf[16];
+    if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z) {
+        buf[0] = static_cast<char>('A' + (key - GLFW_KEY_A));
+        buf[1] = '\0';
+        return buf;
+    }
+    if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
+        buf[0] = static_cast<char>('0' + (key - GLFW_KEY_0));
+        buf[1] = '\0';
+        return buf;
+    }
+    switch (key) {
+    case GLFW_KEY_SPACE:         return "Space";
+    case GLFW_KEY_COMMA:         return ",";
+    case GLFW_KEY_MINUS:         return "-";
+    case GLFW_KEY_PERIOD:        return ".";
+    case GLFW_KEY_SLASH:         return "/";
+    case GLFW_KEY_SEMICOLON:     return ";";
+    case GLFW_KEY_EQUAL:         return "=";
+    case GLFW_KEY_LEFT_BRACKET:  return "[";
+    case GLFW_KEY_RIGHT_BRACKET: return "]";
+    case GLFW_KEY_TAB:           return "Tab";
+    case GLFW_KEY_ENTER:         return "Enter";
+    case GLFW_KEY_BACKSPACE:     return "Backspace";
+    case GLFW_KEY_UP:            return "Up";
+    case GLFW_KEY_DOWN:          return "Down";
+    case GLFW_KEY_LEFT:          return "Left";
+    case GLFW_KEY_RIGHT:         return "Right";
+    case GLFW_KEY_LEFT_SHIFT:    return "LShift";
+    case GLFW_KEY_RIGHT_SHIFT:   return "RShift";
+    case GLFW_KEY_LEFT_CONTROL:  return "LCtrl";
+    case GLFW_KEY_RIGHT_CONTROL: return "RCtrl";
+    case GLFW_KEY_LEFT_ALT:      return "LAlt";
+    case GLFW_KEY_RIGHT_ALT:     return "RAlt";
+    default:
+        std::snprintf(buf, sizeof(buf), "Key %d", key);
+        return buf;
+    }
+}
+
+const char* InputBindings::gamepadButtonName(int button) {
+    if (button < 0) return "None";
+    switch (button) {
+    case GLFW_GAMEPAD_BUTTON_A:            return "A / Cross";
+    case GLFW_GAMEPAD_BUTTON_B:            return "B / Circle";
+    case GLFW_GAMEPAD_BUTTON_X:            return "X / Square";
+    case GLFW_GAMEPAD_BUTTON_Y:            return "Y / Triangle";
+    case GLFW_GAMEPAD_BUTTON_LEFT_BUMPER:  return "LB / L1";
+    case GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER: return "RB / R1";
+    case GLFW_GAMEPAD_BUTTON_BACK:         return "Back / View";
+    case GLFW_GAMEPAD_BUTTON_START:        return "Start / Menu";
+    case GLFW_GAMEPAD_BUTTON_GUIDE:        return "Guide";
+    case GLFW_GAMEPAD_BUTTON_LEFT_THUMB:   return "L3";
+    case GLFW_GAMEPAD_BUTTON_RIGHT_THUMB:  return "R3";
+    case GLFW_GAMEPAD_BUTTON_DPAD_UP:      return "D-Up";
+    case GLFW_GAMEPAD_BUTTON_DPAD_RIGHT:   return "D-Right";
+    case GLFW_GAMEPAD_BUTTON_DPAD_DOWN:    return "D-Down";
+    case GLFW_GAMEPAD_BUTTON_DPAD_LEFT:    return "D-Left";
+    default: {
+        static char buf[16];
+        std::snprintf(buf, sizeof(buf), "Btn %d", button);
+        return buf;
+    }
+    }
+}
+
+bool GamepadState::isKeyDown(InputAction action) const {
+    if (!useKeyboard()) return false;
+    int k = bindings.key(action);
+    if (k >= 0 && k < 1024 && pressedKeys[k]) return true;
+    if (action == InputAction::Handbrake && k == GLFW_KEY_LEFT_SHIFT && pressedKeys[GLFW_KEY_RIGHT_SHIFT]) return true;
+    return false;
+}
+
+bool GamepadState::matchesKeyPress(InputAction action, int glfwKey) const {
+    if (glfwKey < 0) return false;
+    int k = bindings.key(action);
+    if (k >= 0 && glfwKey == k) return true;
+    if (action == InputAction::Upshift && k == GLFW_KEY_UP && glfwKey == GLFW_KEY_PERIOD) return true;
+    if (action == InputAction::Downshift && k == GLFW_KEY_DOWN && glfwKey == GLFW_KEY_COMMA) return true;
+    if (action == InputAction::Handbrake && k == GLFW_KEY_LEFT_SHIFT && glfwKey == GLFW_KEY_RIGHT_SHIFT) return true;
+    return false;
+}
+
+bool RecordsStore::recordLap(const std::string& circuit, int compound, double lapTime,
+                             const std::array<double, 3>& sectors, bool wet, const std::string& driver) {
+    if (circuit.empty() || !std::isfinite(lapTime) || lapTime <= 0.0) return false;
+    int idx = std::clamp(compound, 0, 4);
+    auto& arr = circuits[circuit];
+    LapRecord& rec = arr[static_cast<size_t>(idx)];
+    if (std::isfinite(rec.lapTime) && lapTime >= rec.lapTime) return false;
+    rec.lapTime = lapTime;
+    rec.sectors = sectors;
+    rec.wet = wet;
+    rec.driver = driver;
+    if (!autosavePath.empty()) save(autosavePath);
+    return true;
+}
+
+LapRecord RecordsStore::overallBest(const std::string& circuit, int* outCompound) const {
+    LapRecord best;
+    if (outCompound) *outCompound = -1;
+    auto it = circuits.find(circuit);
+    if (it == circuits.end()) return best;
+    for (int i = 0; i < 5; ++i) {
+        const auto& rec = it->second[static_cast<size_t>(i)];
+        if (std::isfinite(rec.lapTime) && rec.lapTime < best.lapTime) {
+            best = rec;
+            if (outCompound) *outCompound = i;
+        }
+    }
+    return best;
+}
+
+bool RecordsStore::load(const std::filesystem::path& path) {
+    std::ifstream in(path);
+    if (!in) return false;
+    nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+    circuits.clear();
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        if (!it.value().is_array()) continue;
+        auto& arr = circuits[it.key()];
+        for (size_t i = 0; i < arr.size() && i < it.value().size(); ++i) {
+            const auto& entry = it.value()[i];
+            if (!entry.is_object()) continue;
+            if (entry.contains("lapTime") && entry["lapTime"].is_number()) {
+                double lt = entry["lapTime"].get<double>();
+                if (std::isfinite(lt) && lt > 0.0) {
+                    arr[i].lapTime = lt;
+                    arr[i].wet = entry.value("wet", false);
+                    arr[i].driver = entry.value("driver", std::string{});
+                    if (entry.contains("sectors") && entry["sectors"].is_array()) {
+                        for (size_t s = 0; s < 3 && s < entry["sectors"].size(); ++s) {
+                            if (entry["sectors"][s].is_number()) arr[i].sectors[s] = entry["sectors"][s].get<double>();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool RecordsStore::save(const std::filesystem::path& path) const {
+    nlohmann::json root = nlohmann::json::object();
+    for (const auto& [circuit, arr] : circuits) {
+        nlohmann::json entries = nlohmann::json::array();
+        for (const auto& rec : arr) {
+            if (!std::isfinite(rec.lapTime) || rec.lapTime <= 0.0) {
+                entries.push_back(nlohmann::json::object());
+                continue;
+            }
+            nlohmann::json secs = nlohmann::json::array();
+            for (double s : rec.sectors) secs.push_back(std::isfinite(s) ? nlohmann::json(s) : nlohmann::json(nullptr));
+            entries.push_back({
+                {"lapTime", rec.lapTime},
+                {"sectors", secs},
+                {"wet", rec.wet},
+                {"driver", rec.driver}
+            });
+        }
+        root[circuit] = entries;
+    }
+    std::ofstream out(path);
+    if (!out) return false;
+    out << root.dump(2) << '\n';
+    return bool(out);
+}
+
+void RecordsStore::clear() {
+    circuits.clear();
+    if (!autosavePath.empty()) save(autosavePath);
+}
 GLboolean pressedKeys[1024];
 float lastFrameTime = 0.0f;
 float deltaTime = 0.0f;

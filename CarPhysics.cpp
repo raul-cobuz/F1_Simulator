@@ -833,13 +833,13 @@ void updateManualCar(CarState& state, float dt) {
     float brakeMassScale = glm::mix(1.0f, massFactor, 0.75f);
     float cornerMassScale = glm::mix(1.0f, massFactor, 0.70f);
 
-    const bool allowKb = gamepad.useKeyboard();
-    const bool allowGp = gamepad.useGamepad();
-    float throttleInput = std::max((allowKb && pressedKeys[GLFW_KEY_W]) ? 1.0f : 0.0f, allowGp ? gamepad.throttle : 0.0f);
-    float brakeInput = std::max((allowKb && pressedKeys[GLFW_KEY_S]) ? 1.0f : 0.0f, allowGp ? gamepad.brake : 0.0f);
+    float throttleInput = std::max(gamepad.isKeyDown(InputAction::Throttle) ? 1.0f : 0.0f,
+                                   gamepad.useGamepad() ? gamepad.throttle : 0.0f);
+    float brakeInput = std::max(gamepad.isKeyDown(InputAction::Brake) ? 1.0f : 0.0f,
+                                gamepad.useGamepad() ? gamepad.brake : 0.0f);
     bool wDown = throttleInput > 0.02f;
     bool sDown = brakeInput > 0.02f;
-    bool handbrake = (allowKb && (pressedKeys[GLFW_KEY_LEFT_SHIFT] || pressedKeys[GLFW_KEY_RIGHT_SHIFT])) || (allowGp && gamepad.handbrake);
+    bool handbrake = gamepad.isKeyDown(InputAction::Handbrake) || (gamepad.useGamepad() && gamepad.handbrake);
     bool pitLane = isInsidePitLane(currentPos);
     float pitApproachDistance = lapLength > 0.0f
         ? static_cast<float>(forwardLapGap(state.timing.splineT, nearestSplineDistance({-138.0f, 0.0f, 40.0f}) / lapLength) * lapLength)
@@ -856,8 +856,9 @@ void updateManualCar(CarState& state, float dt) {
     maxDriveSpeed *= engineFx.topSpeedMult;
     if (state.rules.drsActive) maxDriveSpeed /= std::sqrt(DRS_DRAG_FACTOR);
     if (hasPuncture(state)) maxDriveSpeed = std::min(maxDriveSpeed, 18.f);
-    float kbSteer = allowKb ? ((pressedKeys[GLFW_KEY_A] ? 1.0f : 0.0f) - (pressedKeys[GLFW_KEY_D] ? 1.0f : 0.0f)) : 0.0f;
-    float gpSteer = allowGp ? gamepad.steer : 0.0f;
+    float kbSteer = (gamepad.isKeyDown(InputAction::SteerLeft) ? 1.0f : 0.0f) -
+                    (gamepad.isKeyDown(InputAction::SteerRight) ? 1.0f : 0.0f);
+    float gpSteer = gamepad.useGamepad() ? gamepad.steer : 0.0f;
     float steerInput = std::abs(gpSteer) > 1e-4f ? gpSteer : kbSteer;
 
     glm::vec3 oldForward(std::cos(state.yaw), 0.0f, -std::sin(state.yaw));
@@ -906,7 +907,7 @@ void updateManualCar(CarState& state, float dt) {
     }
 
     bool hasFuel = state.fuelKg > 0.0f;
-    bool ersPressed = (allowKb && pressedKeys[GLFW_KEY_LEFT_ALT]) || (allowGp && gamepad.ersBoost);
+    bool ersPressed = gamepad.isKeyDown(InputAction::Ers) || (gamepad.useGamepad() && gamepad.ersBoost);
     float boost = deploymentFraction(state, ersPressed && wDown && !sDown &&
         !handbrake && !pitLane && !isYellow(state) && state.gear >= 1 && hasFuel &&
         forwardSpeed >= 0.0f && forwardSpeed < maxDriveSpeed, dt);
@@ -1121,12 +1122,20 @@ void updateManualCar(CarState& state, float dt) {
     glm::vec3 position(state.pose[3]);
     glm::vec3 target = position + state.velocity * dt;
 
+    state.audioImpact = std::max(0.0f, state.audioImpact - dt * 4.5f);
     resolveCarCollisions(state, target, forward, dt);
+    float afterCarSpeed = glm::dot(state.velocity, forward);
+    if (std::abs(afterCarSpeed - forwardSpeed) > 3.5f) {
+        state.audioImpact = std::max(state.audioImpact, glm::clamp(std::abs(afterCarSpeed - forwardSpeed) / 18.0f, 0.2f, 1.0f));
+    }
     glm::vec3 wallNormal = resolveStaticCollisions(state, target, forward);
     if (glm::length(wallNormal) > 1e-5f) {
         glm::vec3 n = glm::normalize(wallNormal);
         float vn = glm::dot(state.velocity, n);
         if (vn < 0.0f) {
+            if (-vn > 2.5f) {
+                state.audioImpact = std::max(state.audioImpact, glm::clamp((-vn - 2.0f) / 16.0f, 0.2f, 1.0f));
+            }
             float restitution = (-vn > 10.0f) ? 0.22f : 0.0f;
             state.velocity -= n * ((1.0f + restitution) * vn);
             float scrapeScale = std::max(0.85f, 1.0f - (-vn) * 0.01f) * std::exp(-1.5f * dt);

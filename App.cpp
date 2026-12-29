@@ -6,6 +6,18 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 
+#ifdef __linux__
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 GLenum glCheckError_(const char *file, int line) {
     GLenum errorCode;
     while ((errorCode = glGetError()) != GL_NO_ERROR) {
@@ -73,6 +85,16 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
     }
 
     if (action != GLFW_PRESS) return;
+    if (gamepad.captureAction >= 0 && !gamepad.captureIsGamepad) {
+        if (key != GLFW_KEY_ESCAPE && key >= 0 && key < 1024) {
+            gamepad.bindings.keys[static_cast<size_t>(gamepad.captureAction)] = key;
+            RaceAudio::playUiClick(880.f);
+        } else if (key == GLFW_KEY_ESCAPE) {
+            RaceAudio::playUiClick(520.f);
+        }
+        gamepad.captureAction = -1;
+        return;
+    }
     if (key == GLFW_KEY_F6) {
         Performance::overlay = !Performance::overlay;
         return;
@@ -125,6 +147,8 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
         firstMouse = true;
         ignoreMouseUntil = glfwGetTime() + 0.25;
         if (showUI) std::fill(pressedKeys, pressedKeys + 1024, GL_FALSE);
+        gamepad.captureAction = -1;
+        RaceAudio::playUiClick(showUI ? 820.f : 640.f);
         std::cout << "UI: " << (showUI ? "visible" : "hidden") << std::endl;
         return;
     }
@@ -165,27 +189,26 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
         return;
     }
 
-    if (driveMode && gamepad.useKeyboard() && key == GLFW_KEY_Q) {
+    if (driveMode && gamepad.useKeyboard() && gamepad.matchesKeyPress(InputAction::Drs, key)) {
         RaceRules& rules = cars[focusedCar].rules;
-        bool braking = pressedKeys[GLFW_KEY_S] || pressedKeys[GLFW_KEY_LEFT_SHIFT] ||
-                       pressedKeys[GLFW_KEY_RIGHT_SHIFT] ||
+        bool braking = gamepad.isKeyDown(InputAction::Brake) || gamepad.isKeyDown(InputAction::Handbrake) ||
                        (gamepad.useGamepad() && (gamepad.brake > 0.05f || gamepad.handbrake));
         rules.drsActive = !rules.drsActive && rules.drsAvailable && !braking;
         return;
     }
 
-    if (driveMode && gamepad.useKeyboard() && key == GLFW_KEY_M) {
+    if (driveMode && gamepad.useKeyboard() && gamepad.matchesKeyPress(InputAction::PitLimiter, key)) {
         RaceRules& rules = cars[focusedCar].rules;
         rules.pitLimiter = !rules.pitLimiter;
         return;
     }
 
-    if (driveMode && gamepad.useKeyboard() && (key == GLFW_KEY_UP || key == GLFW_KEY_PERIOD)) {
+    if (driveMode && gamepad.useKeyboard() && gamepad.matchesKeyPress(InputAction::Upshift, key)) {
         requestUpshift(cars[focusedCar]);
         return;
     }
 
-    if (driveMode && gamepad.useKeyboard() && (key == GLFW_KEY_DOWN || key == GLFW_KEY_COMMA)) {
+    if (driveMode && gamepad.useKeyboard() && gamepad.matchesKeyPress(InputAction::Downshift, key)) {
         requestDownshift(cars[focusedCar]);
         return;
     }
@@ -209,6 +232,11 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
     }
 
     if (showUI && key != GLFW_KEY_1 && key != GLFW_KEY_2 && key != GLFW_KEY_3 && key != GLFW_KEY_4) return;
+
+    if (gamepad.useKeyboard() && gamepad.matchesKeyPress(InputAction::CameraCycle, key)) {
+        cycleFollowView();
+        return;
+    }
 
     switch (key) {
         case GLFW_KEY_TAB:
@@ -424,7 +452,7 @@ void pollGamepadInput() {
     const char* joyName = gamepad.isGamepad ? glfwGetGamepadName(found) : glfwGetJoystickName(found);
     gamepad.name = joyName ? joyName : "Controller";
 
-    if (!gamepad.useGamepad()) {
+    if (!gamepad.useGamepad() && !(gamepad.captureAction >= 0 && gamepad.captureIsGamepad)) {
         gamepad.steer = gamepad.throttle = gamepad.brake = gamepad.glance = 0.0f;
         gamepad.handbrake = gamepad.ersBoost = gamepad.clutch = false;
         if (hadConnection) prevButtons.fill(0);
@@ -433,20 +461,24 @@ void pollGamepadInput() {
     }
 
     std::array<unsigned char, GLFW_GAMEPAD_BUTTON_LAST + 1> currButtons{};
+    auto gpBtnDown = [&](InputAction action) {
+        int b = gamepad.bindings.button(action);
+        return b >= 0 && b < static_cast<int>(currButtons.size()) && currButtons[b] == GLFW_PRESS;
+    };
     GLFWgamepadstate state{};
     if (gamepad.isGamepad && glfwGetGamepadState(found, &state) == GLFW_TRUE) {
+        for (size_t i = 0; i < currButtons.size(); ++i) currButtons[i] = state.buttons[i];
         gamepad.steer = -GamepadState::shapeAxis(state.axes[GLFW_GAMEPAD_AXIS_LEFT_X], gamepad.deadzone, gamepad.linearity);
         float rt = state.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER];
         float lt = state.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER];
         if (gamepad.invertPedals) { rt = -rt; lt = -lt; }
         gamepad.throttle = GamepadState::normalizeTrigger(rt, 0.04f);
         gamepad.brake = GamepadState::normalizeTrigger(lt, 0.04f);
-        gamepad.ersBoost = state.buttons[GLFW_GAMEPAD_BUTTON_A] == GLFW_PRESS;
-        gamepad.handbrake = state.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS;
-        gamepad.clutch = state.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS;
+        gamepad.ersBoost = gpBtnDown(InputAction::Ers);
+        gamepad.handbrake = gpBtnDown(InputAction::Handbrake);
+        gamepad.clutch = gpBtnDown(InputAction::Clutch);
         gamepad.glance = (state.buttons[GLFW_GAMEPAD_BUTTON_DPAD_RIGHT] == GLFW_PRESS ? 1.f : 0.f)
                        - (state.buttons[GLFW_GAMEPAD_BUTTON_DPAD_LEFT] == GLFW_PRESS ? 1.f : 0.f);
-        for (size_t i = 0; i < currButtons.size(); ++i) currButtons[i] = state.buttons[i];
     } else {
         // Raw steering wheel / non-mapped joystick fallback.
         gamepad.isGamepad = false;
@@ -461,43 +493,61 @@ void pollGamepadInput() {
         gamepad.brake = GamepadState::normalizeTrigger(rawBrk, 0.04f);
         int btnCount = 0;
         const unsigned char* btns = glfwGetJoystickButtons(found, &btnCount);
-        auto btn = [&](int idx) { return btns && idx < btnCount && btns[idx] == GLFW_PRESS; };
-        gamepad.ersBoost = btn(0);
-        gamepad.handbrake = btn(1);
-        gamepad.clutch = btn(1);
+        for (int i = 0; i < btnCount && i < static_cast<int>(currButtons.size()); ++i) {
+            currButtons[static_cast<size_t>(i)] = btns[i];
+        }
+        gamepad.ersBoost = gpBtnDown(InputAction::Ers);
+        gamepad.handbrake = gpBtnDown(InputAction::Handbrake);
+        gamepad.clutch = gpBtnDown(InputAction::Clutch);
         gamepad.glance = 0.0f;
-        if (btn(4)) currButtons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = GLFW_PRESS;
-        if (btn(5)) currButtons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = GLFW_PRESS;
-        if (btn(2)) currButtons[GLFW_GAMEPAD_BUTTON_X] = GLFW_PRESS;
-        if (btn(3)) currButtons[GLFW_GAMEPAD_BUTTON_Y] = GLFW_PRESS;
-        if (btn(6)) currButtons[GLFW_GAMEPAD_BUTTON_BACK] = GLFW_PRESS;
-        if (btn(7)) currButtons[GLFW_GAMEPAD_BUTTON_START] = GLFW_PRESS;
     }
 
     auto justPressed = [&](int b) {
-        return hadConnection && currButtons[b] == GLFW_PRESS && prevButtons[b] != GLFW_PRESS;
+        return hadConnection && b >= 0 && b < static_cast<int>(currButtons.size()) &&
+               currButtons[b] == GLFW_PRESS && prevButtons[b] != GLFW_PRESS;
     };
 
+    if (gamepad.captureAction >= 0 && gamepad.captureIsGamepad) {
+        for (int b = 0; b <= GLFW_GAMEPAD_BUTTON_LAST; ++b) {
+            if (justPressed(b)) {
+                gamepad.bindings.gamepadButtons[static_cast<size_t>(gamepad.captureAction)] = b;
+                gamepad.captureAction = -1;
+                RaceAudio::playUiClick(880.f);
+                break;
+            }
+        }
+        prevButtons = currButtons;
+        hadConnection = true;
+        return;
+    }
+
+    if (!gamepad.useGamepad()) {
+        gamepad.steer = gamepad.throttle = gamepad.brake = gamepad.glance = 0.0f;
+        gamepad.handbrake = gamepad.ersBoost = gamepad.clutch = false;
+        prevButtons = currButtons;
+        hadConnection = true;
+        return;
+    }
+
     if (!Replay::active() && !pauseMenuOpen && driveMode) {
-        if (justPressed(GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER)) requestUpshift(cars[focusedCar]);
-        if (justPressed(GLFW_GAMEPAD_BUTTON_LEFT_BUMPER)) requestDownshift(cars[focusedCar]);
-        if (justPressed(GLFW_GAMEPAD_BUTTON_Y)) {
+        if (justPressed(gamepad.bindings.button(InputAction::Upshift))) requestUpshift(cars[focusedCar]);
+        if (justPressed(gamepad.bindings.button(InputAction::Downshift))) requestDownshift(cars[focusedCar]);
+        if (justPressed(gamepad.bindings.button(InputAction::Drs))) {
             RaceRules& rules = cars[focusedCar].rules;
-            bool braking = (gamepad.useKeyboard() && (pressedKeys[GLFW_KEY_S] ||
-                           pressedKeys[GLFW_KEY_LEFT_SHIFT] || pressedKeys[GLFW_KEY_RIGHT_SHIFT])) ||
+            bool braking = gamepad.isKeyDown(InputAction::Brake) || gamepad.isKeyDown(InputAction::Handbrake) ||
                            gamepad.brake > 0.05f || gamepad.handbrake;
             rules.drsActive = !rules.drsActive && rules.drsAvailable && !braking;
         }
-        if (justPressed(GLFW_GAMEPAD_BUTTON_X)) {
+        if (justPressed(gamepad.bindings.button(InputAction::PitLimiter))) {
             cars[focusedCar].rules.pitLimiter = !cars[focusedCar].rules.pitLimiter;
         }
     }
-    if (!Replay::active() && justPressed(GLFW_GAMEPAD_BUTTON_BACK) &&
+    if (!Replay::active() && justPressed(gamepad.bindings.button(InputAction::CameraCycle)) &&
         (phase == SessionPhase::Racing || phase == SessionPhase::Practice ||
          phase == SessionPhase::Qualifying || phase == SessionPhase::Grid)) {
         cycleFollowView();
     }
-    if (!Replay::active() && justPressed(GLFW_GAMEPAD_BUTTON_START) &&
+    if (!Replay::active() && justPressed(gamepad.bindings.button(InputAction::Pause)) &&
         (phase == SessionPhase::Racing || phase == SessionPhase::Practice || phase == SessionPhase::Qualifying)) {
         setPauseMenuOpen(!pauseMenuOpen);
     }
@@ -709,6 +759,15 @@ void updateRaceAudio(float dt) {
         if (!car.pitStopActive && car.pitRoute == PitRoute::Racing) {
             frame.throttle = car.audioThrottle;
             frame.slip = car.audioSlip;
+            frame.impact = car.audioImpact;
+            float kerbCount = 0.0f, offCount = 0.0f;
+            for (const auto& t : car.tires) {
+                if (t.contact == TrackSurface::Kerb) kerbCount += 0.25f;
+                else if (t.contact == TrackSurface::OffTrack) offCount += 0.25f;
+            }
+            float speedKerb = glm::smoothstep(2.0f, 55.0f, frame.speed) * (0.45f + 0.55f * std::min(1.0f, frame.speed / 70.0f));
+            frame.kerb = kerbCount * speedKerb;
+            frame.offTrack = offCount * glm::smoothstep(2.0f, 45.0f, frame.speed);
         }
         frame.water = replay ? std::max(Replay::scene().wetness, Replay::scene().rain)
                              : std::max(trackWetness, weather.rain);
@@ -732,17 +791,171 @@ void updateRaceAudio(float dt) {
         frame.freeRevs = gridRevs;
         frame.rpm = ENGINE_IDLE_RPM + (ENGINE_REDLINE_RPM - ENGINE_IDLE_RPM) * gridRevs;
         frame.gear = cars[focusedCar].gear;
-        const float kbThr = (gamepad.useKeyboard() && pressedKeys[GLFW_KEY_W]) ? 1.f : 0.f;
+        const float kbThr = gamepad.isKeyDown(InputAction::Throttle) ? 1.f : 0.f;
         const float gpThr = gamepad.useGamepad() ? gamepad.throttle : 0.f;
         frame.throttle = std::max(kbThr, gpThr);
     }
     if (replay ? !Replay::playing() :
         (pauseMenuOpen || phase == SessionPhase::Menu || phase == SessionPhase::Garage || phase == SessionPhase::RaceSetup ||
-         phase == SessionPhase::QualiResults || phase == SessionPhase::Finished)) frame.mix.muted = true;
+         phase == SessionPhase::QualiResults || phase == SessionPhase::Finished)) frame.pauseCarAudio = true;
     RaceAudio::submit(frame);
 }
 
+#ifdef __linux__
+namespace {
+int ffFd = -1;
+int ffEffectId = -1;
+int ffScannedJoy = -1;
+std::string ffScannedName;
+
+void closeLinuxRumble() {
+    if (ffFd >= 0) {
+        if (ffEffectId >= 0) {
+            struct input_event stop{};
+            stop.type = EV_FF;
+            stop.code = static_cast<unsigned short>(ffEffectId);
+            stop.value = 0;
+            ssize_t ignored = write(ffFd, &stop, sizeof(stop));
+            (void)ignored;
+            ioctl(ffFd, EVIOCRMFF, ffEffectId);
+        }
+        close(ffFd);
+        ffFd = -1;
+        ffEffectId = -1;
+    }
+}
+
+void openLinuxRumble(int joyId, const std::string& joyName) {
+    if (ffScannedJoy == joyId && ffScannedName == joyName) return;
+    closeLinuxRumble();
+    ffScannedJoy = joyId;
+    ffScannedName = joyName;
+    if (joyId < 0 || joyName.empty()) return;
+
+    DIR* dir = opendir("/dev/input");
+    if (!dir) return;
+    while (struct dirent* ent = readdir(dir)) {
+        if (std::strncmp(ent->d_name, "event", 5) != 0) continue;
+        std::string devPath = std::string("/dev/input/") + ent->d_name;
+        int fd = open(devPath.c_str(), O_RDWR | O_NONBLOCK);
+        if (fd < 0) continue;
+        char evName[128] = {};
+        if (ioctl(fd, EVIOCGNAME(sizeof(evName)), evName) >= 0) {
+            unsigned long ffBits[(FF_CNT + 8 * sizeof(unsigned long) - 1) / (8 * sizeof(unsigned long))] = {};
+            if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof(ffBits)), ffBits) >= 0) {
+                bool hasRumble = (ffBits[FF_RUMBLE / (8 * sizeof(unsigned long))] &
+                                  (1UL << (FF_RUMBLE % (8 * sizeof(unsigned long))))) != 0;
+                if (hasRumble && (std::strstr(evName, joyName.c_str()) || std::strstr(joyName.c_str(), evName))) {
+                    ffFd = fd;
+                    break;
+                }
+            }
+        }
+        close(fd);
+    }
+    closedir(dir);
+}
+
+void sendLinuxRumble(float low, float high) {
+    if (ffFd < 0) return;
+    struct ff_effect fx{};
+    fx.type = FF_RUMBLE;
+    fx.id = static_cast<short>(ffEffectId);
+    fx.u.rumble.strong_magnitude = static_cast<unsigned short>(std::clamp(low, 0.f, 1.f) * 65535.f);
+    fx.u.rumble.weak_magnitude = static_cast<unsigned short>(std::clamp(high, 0.f, 1.f) * 65535.f);
+    fx.replay.length = 120;
+    fx.replay.delay = 0;
+    if (ioctl(ffFd, EVIOCSFF, &fx) < 0) {
+        closeLinuxRumble();
+        return;
+    }
+    ffEffectId = fx.id;
+    struct input_event play{};
+    play.type = EV_FF;
+    play.code = static_cast<unsigned short>(ffEffectId);
+    play.value = (fx.u.rumble.strong_magnitude > 0 || fx.u.rumble.weak_magnitude > 0) ? 1 : 0;
+    ssize_t ignored = write(ffFd, &play, sizeof(play));
+    (void)ignored;
+}
+}
+#endif
+
+void updateGamepadRumble(float dt) {
+    bool active = gamepad.connected && gamepad.useGamepad() && gamepad.rumbleEnabled &&
+                  driveMode && carsMoving && !Replay::active() && !pauseMenuOpen &&
+                  (phase == SessionPhase::Racing || phase == SessionPhase::Practice || phase == SessionPhase::Qualifying);
+    float targetLow = 0.0f, targetHigh = 0.0f;
+    if (active) {
+        const CarState& car = cars[focusedCar];
+        if (!car.pitStopActive && car.pitRoute == PitRoute::Racing) {
+            float speed = groundSpeed(car);
+            float kerbCount = 0.0f, offCount = 0.0f;
+            for (const auto& t : car.tires) {
+                if (t.contact == TrackSurface::Kerb) kerbCount += 0.25f;
+                else if (t.contact == TrackSurface::OffTrack) offCount += 0.25f;
+            }
+            float kerbFactor = kerbCount * glm::smoothstep(3.0f, 52.0f, speed);
+            float offFactor = offCount * glm::smoothstep(3.0f, 40.0f, speed);
+            targetLow = std::clamp(std::max({kerbFactor * 0.75f, offFactor * 0.55f, car.audioImpact}), 0.0f, 1.0f);
+            float revBuzz = car.rpm > 11750.0f ? 0.35f : 0.0f;
+            targetHigh = std::clamp(std::max(car.audioSlip * 0.75f, revBuzz), 0.0f, 1.0f);
+        }
+    }
+    float gain = gamepad.rumbleEnabled ? std::clamp(gamepad.rumbleStrength, 0.0f, 1.0f) : 0.0f;
+    targetLow *= gain;
+    targetHigh *= gain;
+    float blend = 1.0f - std::exp(-24.0f * std::max(dt, 0.001f));
+    gamepad.rumbleLow = active ? glm::mix(gamepad.rumbleLow, targetLow, blend) : 0.0f;
+    gamepad.rumbleHigh = active ? glm::mix(gamepad.rumbleHigh, targetHigh, blend) : 0.0f;
+
+    static float sendCooldown = 0.0f;
+    static float lastSentLow = -1.0f, lastSentHigh = -1.0f;
+    sendCooldown -= dt;
+    bool zeroDrop = (gamepad.rumbleLow <= 0.001f && lastSentLow > 0.001f) ||
+                    (gamepad.rumbleHigh <= 0.001f && lastSentHigh > 0.001f);
+    if (!zeroDrop && sendCooldown > 0.0f) return;
+    sendCooldown = 1.0f / 30.0f;
+    lastSentLow = gamepad.rumbleLow;
+    lastSentHigh = gamepad.rumbleHigh;
+
+#ifdef __linux__
+    if (gamepad.connected && gamepad.useGamepad()) {
+        openLinuxRumble(gamepad.joystickId, gamepad.name);
+        sendLinuxRumble(gamepad.rumbleLow, gamepad.rumbleHigh);
+    } else {
+        closeLinuxRumble();
+        ffScannedJoy = -1;
+    }
+#elif defined(_WIN32)
+    if (gamepad.connected && gamepad.isGamepad && gamepad.joystickId >= 0 && gamepad.joystickId < 4) {
+        struct XInputVibration { unsigned short left; unsigned short right; };
+        using Fn = unsigned long(__stdcall*)(unsigned long, XInputVibration*);
+        static Fn setState = []() -> Fn {
+            HMODULE mod = LoadLibraryA("xinput1_4.dll");
+            if (!mod) mod = LoadLibraryA("xinput9_1_0.dll");
+            return mod ? reinterpret_cast<Fn>(GetProcAddress(mod, "XInputSetState")) : nullptr;
+        }();
+        if (setState) {
+            XInputVibration vib{
+                static_cast<unsigned short>(std::clamp(gamepad.rumbleLow, 0.f, 1.f) * 65535.f),
+                static_cast<unsigned short>(std::clamp(gamepad.rumbleHigh, 0.f, 1.f) * 65535.f)
+            };
+            setState(static_cast<unsigned long>(gamepad.joystickId), &vib);
+        }
+    }
+#endif
+}
+
+void shutdownGamepadRumble() {
+    gamepad.rumbleLow = 0.0f;
+    gamepad.rumbleHigh = 0.0f;
+#ifdef __linux__
+    closeLinuxRumble();
+#endif
+}
+
 void cleanup() {
+    shutdownGamepadRumble();
     RaceAudio::stop();
     Performance::shutdown();
     shutdownImGui();

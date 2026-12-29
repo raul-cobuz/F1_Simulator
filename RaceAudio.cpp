@@ -23,6 +23,8 @@ static_assert(std::atomic<unsigned>::is_always_lock_free);
 // One producer, one consumer. Release the slot only after copying the frame.
 std::array<Frame, 8> queue;
 std::atomic<unsigned> head{0}, tail{0}, stopping{0}, silent{0};
+std::atomic<unsigned> uiClickSeq{0};
+std::atomic<float> uiClickHz{760.f}, uiClickVol{1.f};
 float smooth(float& value, float target, float coefficient) {
     value += coefficient * (target - value);
     return value;
@@ -39,7 +41,10 @@ struct Synth {
     float limiterGain = 1;
     float gain = 0, motor = 0, road = 0, fx = 0, distanceGain = 1, pitch = 1;
     float rolling = 0, skid = 0, spray = 0, rush = 0, gun = 0, beep = 0, beepPhase = 0;
+    float kerb = 0, kerbPhase = 0, offTrack = 0, impactBurst = 0, impactPhase = 0;
     float startBeep = 0, startBeepPhase = 0, startBeepHz = 523.f;
+    unsigned lastUiSeq = 0;
+    float uiEnv = 0, uiPhase = 0, uiHz = 760.f, uiGain = 1.f;
     unsigned random = 1;
     int gear = 0;
     // Road speeds in m/s at the engine redline for the eight ratios.
@@ -59,6 +64,7 @@ struct Synth {
         if (!switched && frame.throttle - next.throttle > 0.35f && (next.speed > 8 || next.freeRevs > 0.45f)) crackle = 1;
         if (next.radioTone != frame.radioTone) beep = 1;
         if (next.startTone != frame.startTone) { startBeep = 1; startBeepHz = next.startToneHz; }
+        if (next.impact > 0.15f && next.impact > frame.impact + 0.08f) impactBurst = std::max(impactBurst, next.impact);
         frame = next;
     }
 
@@ -87,26 +93,53 @@ struct Synth {
         pop *= 0.9988f;
         crackle *= 0.9998f;
 
+        unsigned nextUi = uiClickSeq.load(std::memory_order_acquire);
+        if (nextUi != lastUiSeq) {
+            lastUiSeq = nextUi;
+            uiEnv = 1.0f;
+            uiPhase = 0.0f;
+            uiHz = uiClickHz.load(std::memory_order_relaxed);
+            uiGain = uiClickVol.load(std::memory_order_relaxed);
+        }
+
         float motion = std::min(1.f,f.speed/55);
         smooth(rolling,motion,0.001f);
         smooth(skid,f.slip * std::min(1.f,f.speed/3),0.001f);
         smooth(spray,motion*f.water,0.001f);
+        smooth(kerb,f.kerb,0.008f);
+        smooth(offTrack,f.offTrack,0.004f);
+        float kerbHz = std::clamp(18.f + f.speed * 1.45f, 18.f, 125.f);
+        float kerbWave = std::sin(tau * advance(kerbPhase, kerbHz));
+        float kerbRipple = 0.65f * kerbWave + 0.35f * std::sin(2.f * tau * kerbPhase);
         float environment = rolling*(0.32f*(mid-low) + 1.3f*rolling*low);
         environment += skid * 0.19f * std::sin(tau*advance(squeal,(750+320*skid+120*low)*pitch));
         environment += spray * 0.25f * (noise-mid);
+        environment += kerb * (0.28f * kerbRipple + 0.18f * low);
+        environment += offTrack * (0.26f * low + 0.16f * mid);
         smooth(rush,f.pass,0.001f);
         smooth(gun,f.gun,0.001f);
         float wrench = std::max(0.f,std::sin(tau*advance(impact,38)));
-        float effects = rush*(mid+low)*0.7f*distanceGain + gun*wrench*(0.5f*noise + 0.2f*wrench);
+        float thud = impactBurst * (0.55f * std::sin(tau * advance(impactPhase, 62.f)) + 0.45f * low);
+        impactBurst *= 0.99965f;
+        float effects = rush*(mid+low)*0.7f*distanceGain + gun*wrench*(0.5f*noise + 0.2f*wrench) + 0.35f*thud;
         effects += 0.13f*beep*std::sin(tau*advance(beepPhase,1080));
         beep *= 0.99945f;
         effects += 0.22f*startBeep*std::sin(tau*advance(startBeepPhase,startBeepHz));
         startBeep *= 0.99985f;
+        float uiSample = 0.0f;
+        if (uiEnv > 0.0005f) {
+            float pUi = advance(uiPhase, uiHz);
+            uiSample = 0.09f * uiGain * uiEnv * (0.78f * std::sin(tau * pUi) + 0.22f * std::sin(2.0f * tau * pUi));
+            uiEnv *= 0.9965f;
+        }
         smooth(motor,f.mix.engine,0.001f);
         smooth(road,f.mix.environment,0.001f);
         smooth(fx,f.mix.effects,0.001f);
-        smooth(gain,fade || f.mix.muted || f.driver < 0 ? 0.f : f.mix.master,0.003f);
-        float sum = gain*((engine*motor + environment*road)*distanceGain + fx*effects);
+        bool muteAll = fade || f.mix.muted;
+        bool muteCar = muteAll || f.pauseCarAudio || f.driver < 0;
+        smooth(gain, muteCar ? 0.f : f.mix.master, 0.003f);
+        float uiMix = muteAll ? 0.f : f.mix.master * f.mix.effects;
+        float sum = gain*((engine*motor + environment*road)*distanceGain + fx*effects) + uiMix * uiSample;
         return sum / (1 + std::abs(sum));
     }
 } synth;
@@ -142,6 +175,12 @@ void submit(const Frame& frame) {
     if (write-tail.load(std::memory_order_acquire) >= queue.size()) return;
     queue[write % queue.size()] = frame;
     head.store(write+1,std::memory_order_release);
+}
+void playUiClick(float hz, float volume) {
+    if (!running) return;
+    uiClickHz.store(std::clamp(hz, 240.f, 2200.f), std::memory_order_relaxed);
+    uiClickVol.store(std::clamp(volume, 0.f, 1.5f), std::memory_order_relaxed);
+    uiClickSeq.fetch_add(1, std::memory_order_release);
 }
 void stop() {
     if (!running) return;

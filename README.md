@@ -56,7 +56,9 @@ Poți alege nivelul și procentul și la lansare. Benchmark-ul include setările
 
 ## Comenzi și informații pe pistă
 
-În meniul principal sau în pauză (**Esc**), alege sursa din **Controls**. **Auto (Both)** acceptă tastatura și controllerul simultan. **Keyboard** folosește doar tastatura pentru pilotaj. **Gamepad / Wheel** folosește doar dispozitivul conectat. Dacă îl deconectezi, revino la **Auto** sau **Keyboard**. În **H → Controller / Wheel** poți schimba sursa, verifica semnalele și regla zona moartă, curba direcției și inversarea pedalelor.
+În meniul principal sau în pauză (**Esc**), alege sursa din **Controls**. **Auto (Both)** acceptă tastatura și controllerul simultan. **Keyboard** folosește doar tastatura pentru pilotaj. **Gamepad / Wheel** folosește doar dispozitivul conectat. Dacă îl deconectezi, revino la **Auto** sau **Keyboard**. În **H → Controller / Wheel** poți schimba sursa, remapa tastele și butoanele (`Key & Controller Bindings`), activa vibrațiile (**Controller rumble**), verifica semnalele și regla zona moartă, curba direcției și inversarea pedalelor.
+
+Recordurile personale pe circuit și compus de pneuri (timpul pe tur, sectoarele S1–S3 și condiția pistei) se salvează automat în `records.json`, alături de `settings.json`, și pot fi vizualizate sau resetate din **H → Lap Records & Leaderboard**, din **Live Timing** și din meniul principal.
 
 | Acțiune | Gamepad | Volan / joystick fără profil GLFW |
 |---|---|---|
@@ -183,7 +185,7 @@ Zona DRS de pe linia dreaptă principală traversează Start/Finish și se confi
 
 În **Weather Director / Forecast** poți regla viteza vremii dinamice sau alege o stare prin **Manual Override**. Prognoza acoperă următoarele trei minute de cursă, în intervale de 30 de secunde. Spray-ul și aderența urmăresc apa rămasă pe pistă în timpul uscării.
 
-În **Team Radio** găsești ultimele opt transmisii și opțiunile audio. Motorul, pneurile, ploaia, pistolul pneumatic și tonurile radio sunt sintetizate în timp real prin miniaudio 0.11.23. În **Audio** poți regla volumul general și nivelurile motorului, mediului și efectelor. Vocea opțională pe Linux folosește `espeak-ng` sau `spd-say`. Bannerul și istoricul funcționează și în modul silențios.
+În **Team Radio** găsești ultimele opt transmisii și opțiunile audio. Motorul, pneurile, vibratorile/bordurile dependente de viteză, pietrișul, impacturile, ploaia, pistolul pneumatic, tonurile radio și click-urile subtile din meniu sunt sintetizate în timp real prin miniaudio 0.11.23. În **Audio** poți regla volumul general și nivelurile motorului, mediului și efectelor. Vocea opțională pe Linux folosește `espeak-ng` sau `spd-say`. Bannerul și istoricul funcționează și în modul silențios.
 
 Panoul **Tire telemetry** arată temperatura suprafeței și a miezului pentru fiecare roată, contactul cu pista și starea pneului. În **Dynamic Racing Line**, verde înseamnă accelerație, galben ridicarea accelerației, iar roșu frânare. Recomandarea ține cont de viteza și aderența curente.
 

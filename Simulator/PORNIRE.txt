@@ -4,10 +4,11 @@ Extrage tot dosarul Simulator într-un loc în care ai drept de scriere.
 Deschide opengl_app sau rulează ./opengl_app din acest dosar. Păstrează
 subdirectoarele lângă executabil. Alege circuitul înainte de sesiune.
 
-Setări
+Setări și recorduri
 La prima pornire, jocul folosește valorile implicite. Graphics... → Apply
-și închiderea normală salvează preferințele în settings.json. Pentru a le
-reseta, închide jocul și redenumește fișierul.
+și închiderea normală salvează preferințele în settings.json, lângă executabil.
+Recordurile personale pe circuit și compus se salvează automat în records.json.
+Pentru a le reseta, închide jocul și șterge sau redenumește fișierul dorit.
 
 În Graphics..., Temporal Upscaling (TAAU) reconstruiește imaginea la
 rezoluția ferestrei. CAS sharpening reglează claritatea. Anisotropic
@@ -18,9 +19,10 @@ la ieșirea din tunel. Volumetric fog permite reglarea densității, variației
 
 Comenzi
 În meniul principal sau în pauză, Controls permite alegerea modului Auto
-(Both), Keyboard sau Gamepad / Wheel. În H → Controller / Wheel poți regla
-zona moartă, curba direcției și inversarea pedalelor. Alege Auto dacă
-alternezi între tastatură și controller.
+(Both), Keyboard sau Gamepad / Wheel. În H → Controller / Wheel poți remapa
+tastele și butoanele, activa vibrațiile controllerului și regla zona moartă,
+curba direcției și inversarea pedalelor. Alege Auto dacă alternezi între
+tastatură și controller.
 Tastatură • W/S accelerație și frână, A/D direcție.
 Gamepad • stick stâng pentru direcție, RT/LT accelerație și frână,
 LB/RB trepte, A pentru ERS, Y pentru DRS, X pentru limitatorul de boxe.

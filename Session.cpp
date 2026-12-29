@@ -142,11 +142,11 @@ void syncHeldDriveKeys() {
     std::fill(pressedKeys, pressedKeys + 1024, GL_FALSE);
     GLFWwindow* win = myWindow.getWindow();
     if (!win) return;
-    for (int k : {GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D,
-                  GLFW_KEY_LEFT_SHIFT, GLFW_KEY_RIGHT_SHIFT,
-                  GLFW_KEY_LEFT_CONTROL, GLFW_KEY_LEFT_ALT}) {
-        pressedKeys[k] = glfwGetKey(win, k) == GLFW_PRESS;
+    for (int i = 0; i < static_cast<int>(InputBindings::ACTION_COUNT); ++i) {
+        int k = gamepad.bindings.keys[static_cast<size_t>(i)];
+        if (k >= 0 && k < 1024) pressedKeys[k] = glfwGetKey(win, k) == GLFW_PRESS;
     }
+    pressedKeys[GLFW_KEY_RIGHT_SHIFT] = glfwGetKey(win, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
 }
 
 void enterMenu() {
@@ -683,10 +683,9 @@ void sessionTick() {
         }
         return;
     }
-    const bool allowKb = gamepad.useKeyboard();
-    const bool allowGp = gamepad.useGamepad();
-    const bool clutchInput = (allowKb && pressedKeys[GLFW_KEY_LEFT_CONTROL]) || (allowGp && gamepad.clutch);
-    const float throttleInput = std::max((allowKb && pressedKeys[GLFW_KEY_W]) ? 1.0f : 0.0f, allowGp ? gamepad.throttle : 0.0f);
+    const bool clutchInput = gamepad.isKeyDown(InputAction::Clutch) || (gamepad.useGamepad() && gamepad.clutch);
+    const float throttleInput = std::max(gamepad.isKeyDown(InputAction::Throttle) ? 1.0f : 0.0f,
+                                         gamepad.useGamepad() ? gamepad.throttle : 0.0f);
     if (phase == SessionPhase::Grid) {
         startClock += FIXED_DT;
         int lit = std::clamp(static_cast<int>(startClock), 0, 5);

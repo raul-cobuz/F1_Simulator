@@ -194,8 +194,29 @@ bool loadSettings(const std::filesystem::path& path) {
     readOpt(j, "controllerDeadzone", gamepad.deadzone);
     readOpt(j, "controllerLinearity", gamepad.linearity);
     readOpt(j, "controllerInvertPedals", gamepad.invertPedals);
+    readOpt(j, "controllerRumbleEnabled", gamepad.rumbleEnabled);
+    readOpt(j, "controllerRumbleStrength", gamepad.rumbleStrength);
     gamepad.deadzone = std::clamp(gamepad.deadzone, 0.0f, 0.25f);
     gamepad.linearity = std::clamp(gamepad.linearity, 1.0f, 2.5f);
+    gamepad.rumbleStrength = std::clamp(gamepad.rumbleStrength, 0.0f, 1.0f);
+    if (j.contains("keyBindings") && j["keyBindings"].is_array()) {
+        for (size_t i = 0; i < InputBindings::ACTION_COUNT && i < j["keyBindings"].size(); ++i) {
+            if (j["keyBindings"][i].is_number_integer() &&
+                gamepad.bindings.keyRebindable(static_cast<InputAction>(i))) {
+                int k = j["keyBindings"][i].get<int>();
+                if (k == -1 || (k > 0 && k < 1024)) gamepad.bindings.keys[i] = k;
+            }
+        }
+    }
+    if (j.contains("gamepadBindings") && j["gamepadBindings"].is_array()) {
+        for (size_t i = 0; i < InputBindings::ACTION_COUNT && i < j["gamepadBindings"].size(); ++i) {
+            if (j["gamepadBindings"][i].is_number_integer() &&
+                gamepad.bindings.buttonRebindable(static_cast<InputAction>(i))) {
+                int b = j["gamepadBindings"][i].get<int>();
+                if (b >= -1 && b <= GLFW_GAMEPAD_BUTTON_LAST) gamepad.bindings.gamepadButtons[i] = b;
+            }
+        }
+    }
     return true;
 }
 
@@ -258,7 +279,11 @@ bool saveSettings(const std::filesystem::path& path) {
         {"inputSource", static_cast<int>(gamepad.source)},
         {"controllerDeadzone", gamepad.deadzone},
         {"controllerLinearity", gamepad.linearity},
-        {"controllerInvertPedals", gamepad.invertPedals}
+        {"controllerInvertPedals", gamepad.invertPedals},
+        {"controllerRumbleEnabled", gamepad.rumbleEnabled},
+        {"controllerRumbleStrength", gamepad.rumbleStrength},
+        {"keyBindings", gamepad.bindings.keys},
+        {"gamepadBindings", gamepad.bindings.gamepadButtons}
     };
     std::ofstream out(path);
     if (!out) return false;

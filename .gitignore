@@ -11,5 +11,6 @@ __pycache__/
 graphify-out/
 
 settings.json
+records.json
 Simulator-*.tar.gz
 Simulator-*.zip
