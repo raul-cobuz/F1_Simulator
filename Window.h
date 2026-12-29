@@ -25,7 +25,7 @@ namespace gps {
     class Window {
 
     public:
-        void Create(int width=800, int height=600, const char *title="OpenGL Project");
+        void Create(int width=800, int height=600, const char *title="OpenGL Project", bool borderless=false);
         void Delete();
 
         GLFWwindow* getWindow();

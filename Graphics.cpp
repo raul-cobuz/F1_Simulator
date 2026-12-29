@@ -4,7 +4,7 @@
 namespace Graphics {
 void apply(int level, int percent) {
     quality = std::clamp(level, 0, int(presets.size()) - 1);
-    scale = std::clamp(percent, 50, 100);
+    configure(scaling, std::clamp(percent, 50, 100));
     const auto& p = preset();
     fogEnabled = p.fog;
     lightShaftsEnabled = p.shafts;

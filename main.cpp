@@ -71,13 +71,19 @@ void locateResources() {
 
 int main(int argc, char** argv) {
     bool benchmark = false;
+    bool capture = false;
     fs::path report = "benchmark.csv";
+    fs::path captureDir;
     int quality = 2, percent = 100;
+    Graphics::Scaling scaling;
     for (int i = 1; i < argc; ++i) {
         const std::string option = argv[i];
         if (option == "--benchmark") {
             benchmark = true;
             if (i + 1 < argc && argv[i+1][0] != '-') report = argv[++i];
+        } else if (option == "--capture" && i + 1 < argc) {
+            capture = true;
+            captureDir = argv[++i];
         } else if (option == "--overlay") {
             Performance::overlay = true;
         } else if (option == "--preset" && i + 1 < argc) {
@@ -87,21 +93,82 @@ int main(int argc, char** argv) {
                 std::cerr << "Expected --preset low, medium or high\n";
                 return EXIT_FAILURE;
             }
-        } else if (option == "--scale" && i + 1 < argc) {
-            const std::string value = argv[++i];
-            if (value.empty() || value.size() > 3 || value.find_first_not_of("0123456789") != std::string::npos ||
-                (percent = std::stoi(value)) < 50 || percent > 100) {
-                std::cerr << "Expected --scale from 50 to 100\n";
+        } else if (option == "--upscaler" && i + 1 < argc) {
+            const std::string name = argv[++i];
+            if (name == "temporal") Graphics::upscaler = Graphics::Upscaler::Temporal;
+            else if (name == "taa") Graphics::upscaler = Graphics::Upscaler::TAA;
+            else {
+                std::cerr << "Expected --upscaler temporal or taa\n";
                 return EXIT_FAILURE;
             }
+        } else if (option == "--sharpening" && i + 1 < argc) {
+            try {
+                const float value = std::stof(argv[++i]);
+                if (!std::isfinite(value) || value < 0.f || value > 1.f) throw std::out_of_range("range");
+                Graphics::sharpening = value;
+            } catch (...) {
+                std::cerr << "Expected --sharpening from 0.0 to 1.0\n";
+                return EXIT_FAILURE;
+            }
+        } else if (option == "--size" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            const auto sep = value.find('x');
+            if (sep == std::string::npos) {
+                std::cerr << "Expected --size WxH (e.g. 1920x1080)\n";
+                return EXIT_FAILURE;
+            }
+            try {
+                const int w = std::stoi(value.substr(0, sep));
+                const int h = std::stoi(value.substr(sep + 1));
+                if (w < 320 || h < 200 || w > 7680 || h > 4320) throw std::out_of_range("range");
+                Graphics::windowWidth = w;
+                Graphics::windowHeight = h;
+            } catch (...) {
+                std::cerr << "Expected --size WxH (e.g. 1920x1080)\n";
+                return EXIT_FAILURE;
+            }
+        } else if (option == "--zprepass" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            if (value == "1" || value == "on" || value == "true") zPrepassEnabled = true;
+            else if (value == "0" || value == "off" || value == "false") zPrepassEnabled = false;
+            else {
+                std::cerr << "Expected --zprepass 0|1\n";
+                return EXIT_FAILURE;
+            }
+        } else if (option == "--dynamic") {
+            scaling.automatic = true;
+        } else if ((option == "--scale" || option == "--min-scale" || option == "--max-scale" ||
+                    option == "--target-fps") && i + 1 < argc) {
+            const std::string value = argv[++i];
+            const int n = !value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string::npos
+                ? std::stoi(value) : -1;
+            if (option == "--target-fps") {
+                if (std::find(Graphics::targets.begin(), Graphics::targets.end(), n) == Graphics::targets.end()) {
+                    std::cerr << "Expected target FPS of 30, 60, 90, 120 or 144\n";
+                    return EXIT_FAILURE;
+                }
+                scaling.target = n;
+            } else if (n < 50 || n > 100) {
+                std::cerr << "Expected scale from 50 to 100\n";
+                return EXIT_FAILURE;
+            } else if (option == "--scale") percent = n;
+            else if (option == "--min-scale") scaling.minimum = n;
+            else scaling.maximum = n;
         } else {
-            std::cerr << "Usage: opengl_app [--benchmark [file.csv]] [--overlay] [--preset low|medium|high] [--scale 50..100]\n";
+            std::cerr << "Usage: opengl_app [--benchmark [file.csv]] [--capture dir] [--overlay] [--size WxH] [--preset low|medium|high] [--scale 50..100] [--dynamic] [--target-fps 30|60|90|120|144] [--min-scale N] [--max-scale N] [--upscaler temporal|taa] [--sharpening 0.0..1.0]\n";
             return EXIT_FAILURE;
         }
     }
+    if (scaling.minimum > scaling.maximum) {
+        std::cerr << "Minimum scale exceeds maximum scale\n";
+        return EXIT_FAILURE;
+    }
+    if (benchmark || capture) Graphics::borderlessWindow = true;
     Graphics::apply(quality, percent);
+    Graphics::configure(scaling, percent);
     try {
         if (benchmark) report = fs::absolute(report);
+        if (capture) captureDir = fs::absolute(captureDir);
         locateResources();
         initOpenGLWindow();
         initOpenGLState();
@@ -117,6 +184,11 @@ int main(int argc, char** argv) {
         glfwGetFramebufferSize(myWindow.getWindow(), &fbWidth, &fbHeight);
         initPostProcessQuad();
         createPostProcessFBOs(fbWidth, fbHeight);
+        if (capture) {
+            Performance::captureComparison(captureDir);
+            cleanup();
+            return EXIT_SUCCESS;
+        }
         if (benchmark) {
             Performance::benchmark(report);
             cleanup();

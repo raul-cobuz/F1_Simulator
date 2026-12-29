@@ -38,4 +38,4 @@ $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(APP_SRCS)): GameTypes.hpp TeamRadio.hpp Replay
 $(OBJ_DIR)/Mesh.o: MeshPacking.hpp
 
 $(addprefix $(OBJ_DIR)/,main.o App.o Rendering.o PitStop.o Mesh.o UI.o Performance.o): Performance.hpp
-$(addprefix $(OBJ_DIR)/,Graphics.o main.o Rendering.o UI.o Performance.o): Graphics.hpp
+$(addprefix $(OBJ_DIR)/,Graphics.o main.o App.o Rendering.o UI.o Performance.o): Graphics.hpp

@@ -3,7 +3,7 @@
 #include <filesystem>
 
 namespace Performance {
-enum Pass { Shadows, Planar, World, AO, Effects, SSR, Fog, TAA, Bloom, Composite, Count };
+enum Pass { Shadows, Planar, World, AO, Effects, SSR, Fog, TAA, Bloom, Composite, CAS, Count };
 extern bool overlay;
 extern bool recording;
 extern unsigned drawCalls;
@@ -18,4 +18,5 @@ void display();
 void shutdown();
 float animationTime();
 void benchmark(const std::filesystem::path& output);
+void captureComparison(const std::filesystem::path& directory);
 }

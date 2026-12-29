@@ -29,17 +29,23 @@ Simulator 3D interactiv de Formula 1 pe timp de noapte, dezvoltat în **C++17** 
 |---|---|---|---|---|
 | Low | 1024 × 1024 | Fără reflexii planare sau SSR | Dezactivată | 45% |
 | Medium | 1536 × 1536 | Planare la 1/3 pe fiecare axă | Celule de 12 px, fără raze | 70% |
-| High | 2048 × 2048 | Planare la 1/2 pe fiecare axă și SSR | Celule de 8 px, cu raze | 100% |
+| High | 2048 × 2048 | Planare și SSR la 1/2 pe fiecare axă | Celule de 10 px, cu raze | 100% |
 
 Toate nivelurile activează TAA. Medium și High activează și SSAO și bloom. High activează și parallax. Poți regla separat efectele în panoul **H**. Dacă modifici doar **Render scale**, reglajele individuale se păstrează. Pentru a reveni la valorile presetate, selectează din nou nivelul dorit.
 
 **Render scale** variază între 50% și 100% pe fiecare axă. La 80% pe un ecran de 1280 × 800, scena se randează la 1024 × 640, iar interfața rămâne la 1280 × 800. **Native** revine la 100%. Panoul **F6** afișează ambele rezoluții.
+
+În **Graphics...**, activează **Automatic resolution scaling** pentru oricare dintre cele trei presetări. Alege 30, 60, 90, 120 sau 144 FPS și limitele de scalare între 50% și 100%. Implicit, modul automat urmărește 60 FPS în intervalul 60–100%. La pornire, scalarea este manuală dacă lipsește opțiunea `--dynamic`. Ținta controlează rezoluția, fără să limiteze FPS. Sincronizarea verticală și frecvența monitorului pot limita frecvența afișată.
+
+**F6** afișează ținta, intervalul, rezoluția activă și durata medie filtrată pe GPU. Dacă temporizările GPU nu sunt disponibile, se folosește durata cadrului. Scena ocupă o regiune variabilă din texturile alocate la limita maximă. Istoricul TAA păstrează dimensiunile cadrului anterior, iar meniurile și HUD-ul rămân la rezoluția ferestrei.
 
 Poți alege nivelul și procentul și la lansare. Benchmark-ul include setările și dimensiunile scenei în fișierul CSV.
 
 ```sh
 ./opengl_app --preset medium --scale 80 --overlay
 ./opengl_app --benchmark medium-80.csv --preset medium --scale 80
+./opengl_app --preset high --dynamic --target-fps 60 --min-scale 60 --max-scale 100 --overlay
+./opengl_app --benchmark adaptive.csv --preset high --dynamic --target-fps 60
 ```
 
 ## Performanță și benchmark
@@ -59,7 +65,7 @@ Pentru a compara două versiuni, rulează fiecare din terminal cu un nume de fi�
 
 Fără nume de fișier, rezultatele se salvează în `benchmark.csv` în directorul de lansare. Programul refuză suprascrierea. **Esc** întrerupe testul. Păstrează dimensiunea ferestrei pe durata rulării.
 
-Testul parcurge trei sectoare pe fiecare circuit, pe uscat și pe ploaie, la prânz. Camera și mașinile urmează trasee fixe la pas de 1/60 s. Fiecare sector are 16 cadre de încălzire și 64 măsurate. Testul dezactivează sincronizarea verticală și exclude interfața, sunetul și simularea cursei. La finalul fiecărui scenariu, terminalul afișează FPS, mediana și P95 pentru durata cadrului și medianele CPU și GPU. CSV-ul conține un rând pentru fiecare cadru măsurat.
+Testul parcurge trei sectoare pe fiecare circuit, pe uscat și pe ploaie, la prânz. Camera și mașinile urmează trasee fixe la pas de 1/60 s. Fiecare sector are 16 cadre de încălzire și 64 măsurate. Testul dezactivează sincronizarea verticală și exclude interfața, sunetul și simularea cursei. La finalul fiecărui scenariu, terminalul afișează FPS, mediana și P95 pentru durata cadrului și medianele CPU și GPU. CSV-ul conține un rând pentru fiecare cadru măsurat. În modul automat, fiecare scenariu pornește de la valoarea `--scale` încadrată între limite. Reglarea include încălzirea, iar statisticile includ doar cadrele măsurate. Coloanele `scale_percent`, `render_width`, `render_height` indică valorile folosite de fiecare cadru. Coloanele `world_draws`, `world_cpu_ms` și `World_ms` măsoară apelurile de desenare, timpul de trimitere pe CPU (inclusiv eventualele așteptări ale driverului) și timpul GPU pentru geometria opacă din vederea principală. Umbrele și reflexiile plane au faze separate.
 
 ## Startul cursei
 
@@ -77,10 +83,12 @@ Alege pilotul (grila completă F1 2026: 20 de piloți / 10 echipe), distanța cu
   - **Sistem Pit Stop**: fiecare monopost are un garaj numerotat în ordinea intrării pe linia boxelor și patru mecanici proprii. Oprirea în boxa proprie (`< 7.5 m/s` sau `E`/`G`) activează ridicarea pe cricuri, animația celor 4 mecanici, montarea unui set nou de pneuri și resetarea uzurii. Pe uscat, **Soft** oferă cel mai bun ritm, **Medium** echilibrează ritmul și durata de viață, iar **Hard** rezistă cel mai mult. **Inter** oferă cea mai bună aderență între 10% și 60% umezeală, iar **Wet** peste 60%.
 - **Grafică și efecte în timp real**:
   - Iluminare **Blinn-Phong** cu **Forward+ tiled lighting** (127 lumini punctiforme), lumină direcțională (lună/soare) cu **Shadow Mapping PCF 3×3**, și far spot.
-  - Pipeline **HDR** cu **Bloom** (filtru gaussian la jumătate din rezoluție), tone mapping **ACES Filmic**, **SSR** pe asfalt umed, **TAA**, **ceață volumetrică** cu 64 de straturi preintegrate pe celule de 8×8 pixeli, dispersie a luminii și densitate variabilă, **Motion Blur**, **Parallax Mapping**, ciclu zi–noapte, ploaie cu vânt și spray de la roți.
+  - Pipeline **HDR** cu **Bloom** (filtru gaussian la jumătate din rezoluție), tone mapping **ACES Filmic**, **SSR** pe asfalt umed, **TAA**, **ceață volumetrică** cu 64 de straturi preintegrate pe celule de 10×10 pixeli (High) sau 12×12 (Medium) și 32 de straturi pe celule de 16×16 în reflexiile plane, dispersie a luminii și densitate variabilă, **Motion Blur**, **Parallax Mapping**, ciclu zi–noapte, ploaie cu vânt și spray de la roți.
   - **Frustum culling** pentru mașini, decor și sectoare de pistă, calculat separat pentru camera principală, reflexii și umbre. În panoul `H`, opțiunea **Frustum culling** permite compararea numărului de triunghiuri trimise la randare. Pinii sunt filtrați separat pentru camera principală și umbre, apoi desenați cu `glDrawElementsInstanced`. Reflexiile planare pe asfaltul ud omit pădurea de pini.
+  - **Gruparea geometriei** reutilizează vârfurile OBJ cu aceeași poziție, normală și coordonate UV. Geometria extinsă este împărțită în celule de 32 m și trimisă prin multi-draw după testul de vizibilitate. Obiectele statice sunt ordonate după proprietățile materialelor. Roțile cu detalii medii sau reduse și mecanicii sunt desenate în grupuri de până la patru instanțe, cu transformări curente și anterioare separate.
   - **Occlusion culling** pentru mașini și echipele de mecanici aflate la peste 60 m în adâncimea vederii. Camera principală și reflexia testează separat volumele față de adâncimea decorului opac din cadrul curent. Dacă rezultatul GPU întârzie, obiectul este desenat. Panoul `H` permite dezactivarea opțiunii și afișează numărul de teste din vederea principală.
   - **Mesh quantization** la încărcarea pe GPU. Modelele cu dimensiuni de maximum 160 m pe fiecare axă folosesc poziții și normale pe 16 biți. Coordonatele UV din intervalul [0, 1] sunt comprimate pe 16 biți, iar cele repetitive păstrează precizia originală. Modelele mai mari păstrează pozițiile și UV în virgulă mobilă și folosesc normale pe 10 biți per componentă. Indicii ocupă 16 biți pentru cel mult 65.536 de vârfuri. Formatul OBJ rămâne neschimbat.
+  - **SSR** pe suprafețe umede folosește până la 24 de pași adaptivi și reconstrucție bilaterală la rezoluția scenei. Adâncimea limitează transferul reflexiilor peste contururi. Iarba, pietrișul, copacii și zonele acoperite integral de reflexia plană sunt excluse din trasarea razelor.
   - **Level of detail (LOD)** pentru pini și roți (trei niveluri), caroserii și spectatori (două niveluri). Selecția folosește dimensiunea estimată în pixeli, cu o marjă de 10% pentru a evita schimbările repetate la limită. La trecerea între niveluri vecine, modelele se schimbă treptat în 140 ms prin dithering. Spectatorii din viraje dispar gradual între 260 și 280 m. La salturi mari ale camerei, nivelul se schimbă imediat. Umbrele și reflexiile folosesc doar nivelul dominant. Panoul `H` permite dezactivarea separată a tranzițiilor (`Smooth LOD transitions`) sau a întregului sistem LOD și afișează distribuția pinilor pe niveluri.
   - Interfață de control în timp real cu **Dear ImGui** (`H`).
 

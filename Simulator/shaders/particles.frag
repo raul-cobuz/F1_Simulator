@@ -18,5 +18,6 @@ void main() {
     vec3 color = fKind < 0.5 ? splashColor : sprayColor;
 
     fColor = vec4(color, alpha * (fKind < 0.5 ? 0.50 : 0.32));
-    fBrightColor = vec4(color * alpha * 0.20, 0.0);
+    float reactive = clamp(alpha * (fKind < 0.5 ? 0.95 : 0.80), 0.0, 0.90);
+    fBrightColor = vec4(color * alpha * 0.20, reactive);
 }

@@ -1,5 +1,7 @@
 #version 410 core
 
+uniform ivec2 activeSize;
+
 uniform sampler2D depthTexture;
 uniform sampler2D aoTexture;
 uniform sampler2D ambientTexture;
@@ -14,7 +16,7 @@ void main() {
     if (depth >= 80.0) discard;
 
     // Joint bilateral upsampling rejects samples across depth discontinuities.
-    ivec2 size = textureSize(aoTexture, 0);
+    ivec2 size = (activeSize + 1) / 2;
     float tolerance = 0.025 + 0.012 * depth;
     float sum = 0.0, weights = 0.0;
     for (int y = -1; y <= 1; ++y) {

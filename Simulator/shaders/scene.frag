@@ -1,5 +1,8 @@
 #version 410 core
 
+#ifdef LOD_FADE
+flat in float fLodFade;
+#endif
 in vec3 fPosition;
 in vec3 fNormal;
 in vec2 fTexCoords;
@@ -34,13 +37,14 @@ uniform float spotOuterCos;
 
 uniform sampler2D reflectionTexture;
 uniform mat4 reflectionVP;
+uniform vec2 reflectionSize;
 uniform vec4 reflectionPlane;
 uniform float reflectionStrength;
 uniform sampler2D diffuseTexture;
 uniform sampler2D specularTexture;
 uniform vec2 clearCoat; // strength and perceptual roughness
 uniform sampler2D roughnessMap;
-uniform int roughnessSurface; // 0 = unmapped, 1 = asphalt, 2 = car body
+uniform int roughnessSurface; // -1 = matte, 0 = unmapped, 1 = asphalt, 2 = car body
 uniform sampler2D detailNormalMap;
 uniform vec3 normalDetail; // UV repeats (xy), slope strength (z)
 uniform vec3 accentColor;
@@ -53,6 +57,8 @@ uniform vec3 fogColor;
 uniform float wetness;
 uniform float parallaxStrength;
 uniform float objectAlpha;
+uniform float textureMipBias = 0.0;
+uniform float textureGradScale = 1.0;
 
 // Schlick Fresnel for a dielectric varnish with index of refraction 1.5.
 float coatFresnel(float cosine) {
@@ -129,18 +135,18 @@ void main() {
             vec3 T = normalize(tangent);
             vec3 B = cross(N, T) * handedness;
             if (parallaxStrength > 0.0001) {
-                float height = textureGrad(specularTexture, fTexCoords, duv1, duv2).r;
+                float height = textureGrad(specularTexture, fTexCoords, duv1 * textureGradScale, duv2 * textureGradScale).r;
                 texCoords -= vec2(dot(V,T), dot(V,B)) / max(dot(V,N), 0.3) * height * parallaxStrength;
             }
             if (normalDetail.z > 0.0) {
                 vec2 scale = normalDetail.xy;
-                vec2 slope = textureGrad(detailNormalMap, texCoords * scale, duv1 * scale, duv2 * scale).rg;
+                vec2 slope = textureGrad(detailNormalMap, texCoords * scale, duv1 * scale * textureGradScale, duv2 * scale * textureGradScale).rg;
                 N = normalize(mat3(T, B, N) * vec3(slope * normalDetail.z, 1.0));
             }
         }
     }
 
-    vec3 albedo = texture(diffuseTexture, texCoords).rgb;
+    vec3 albedo = texture(diffuseTexture, texCoords, textureMipBias).rgb;
     albedo *= mix(1.0, 0.82, wetness);
     float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
     if (accentMix >= 0.0) {
@@ -149,10 +155,10 @@ void main() {
         float stripeMask = smoothstep(0.45, 0.70, luma);
         albedo = mix(albedo, accentColor * (0.35 + 0.65 * luma), stripeMask * clamp(-accentMix, 0.0, 1.0));
     }
-    vec3 specMask = texture(specularTexture, texCoords).rgb;
+    vec3 specMask = texture(specularTexture, texCoords, textureMipBias).rgb;
     float shininess = mix(80.0, 220.0, wetness);
-    if (roughnessSurface != 0) {
-        vec2 maps = texture(roughnessMap, texCoords).rg;
+    if (roughnessSurface > 0) {
+        vec2 maps = texture(roughnessMap, texCoords, textureMipBias).rg;
         float roughness = roughnessSurface == 1 ? maps.r : maps.g;
         // A water film smooths the surface while retaining some variation.
         roughness = mix(roughness, 0.12, 0.8 * wetness);
@@ -214,7 +220,8 @@ void main() {
         planarCoverage = (1.0 - smoothstep(0.035, 0.30, error))
                        * smoothstep(0.0, 0.018, min(edge.x, edge.y)) * step(0.001, clip.w);
         vec2 ripple = (N - geometricNormal).xz * mix(0.018, 0.006, wetness);
-        vec3 reflected = texture(reflectionTexture, uv + ripple).rgb;
+        vec2 pos = clamp((uv + ripple) * reflectionSize, vec2(0.5), reflectionSize - 0.5);
+        vec3 reflected = texture(reflectionTexture, pos / vec2(textureSize(reflectionTexture, 0))).rgb;
         float grazing = 1.0 - clamp(dot(V, reflectionPlane.xyz), 0.0, 1.0);
         float fresnel = 0.065 + 0.935 * pow(grazing, 5.0);
         float weight = reflectionStrength * wetness * planarCoverage * fresnel;
@@ -227,10 +234,27 @@ void main() {
         color = mix(color, vec3(0.45, 0.80, 1.0), 0.22) + vec3(0.35, 0.75, 1.0) * rim * 0.75;
     }
 
-    // Opaque HDR alpha above one marks coverage for the subsequent SSR pass.
-    fColor = vec4(color, objectAlpha + planarCoverage);
+#ifdef LOD_FADE
+    // Stable screen-space noise splits coverage between the old and new LODs.
+    // Test after derivative-dependent texture lookups to keep mip selection valid.
+    if (fLodFade != 0.0) {
+        float noise = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        if ((noise < abs(fLodFade)) != (fLodFade > 0.0)) discard;
+    }
+#endif
+
+    // Keep translucent alpha intact. Opaque alpha encodes the remaining SSR budget.
+    float alpha = objectAlpha;
+    if (wetness >= 0.02 && objectAlpha >= 0.99) {
+        float specular = max(specMask.r, max(specMask.g, specMask.b));
+        float reflectivity = roughnessSurface < 0 ? 0.0 : smoothstep(0.005, 0.10, max(specular, coat));
+        alpha = 2.0 - reflectivity * (1.0 - planarCoverage);
+    }
+    fColor = vec4(color, alpha);
     float brightness = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    fBrightColor = vec4(color * smoothstep(0.8, 1.6, brightness) * objectAlpha, objectAlpha);
+    // Alpha channel of hdrBrightTex carries the TAAU reactive/transparency mask.
+    float reactive = objectAlpha < 0.99 ? clamp(objectAlpha * 2.5, 0.0, 0.85) : 0.0;
+    fBrightColor = vec4(color * smoothstep(0.8, 1.6, brightness) * objectAlpha, reactive);
     if (fCurrClip.w > 1e-5 && fPrevClip.w > 1e-5) {
         vec2 currUV = (fCurrClip.xy / fCurrClip.w) * 0.5 + 0.5;
         vec2 prevUV = (fPrevClip.xy / fPrevClip.w) * 0.5 + 0.5;

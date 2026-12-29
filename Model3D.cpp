@@ -56,6 +56,13 @@ namespace gps {
             meshes[i].Draw(shaderProgram, frustum, stats, materials.at(i).textures);
 	}
 
+	void Model3D::DrawCached(const gps::Shader& shaderProgram, CullingStats& stats,
+                             const Model3D* materialSource) {
+        const auto& materials = materialSource ? materialSource->meshes : meshes;
+        for (size_t i = 0; i < meshes.size(); ++i)
+            meshes[i].DrawCached(shaderProgram, stats, materials.at(i).textures);
+	}
+
 	// Draw each mesh once per instance using the instance buffers
 	void Model3D::DrawInstanced(const gps::Shader& shaderProgram, GLsizei count) {
 
@@ -112,6 +119,10 @@ namespace gps {
 			std::vector<GLuint> indices;
 			std::vector<gps::Texture> textures;
 
+            // Reuse triangulated OBJ corners without welding UV or normal seams.
+            struct Corner { int normal, uv; GLuint index; };
+            std::vector<Corner> recent(attrib.vertices.size() / 3, {-2, -2, 0});
+            indices.reserve(shapes[s].mesh.indices.size());
 			// Loop over faces(polygon)
 			size_t index_offset = 0;
 			for (size_t f = 0; f < shapes[s].mesh.num_face_vertices.size(); f++) {
@@ -127,6 +138,12 @@ namespace gps {
 					// access to vertex
 					tinyobj::index_t idx = shapes[s].mesh.indices[index_offset + v];
 
+                    auto& corner = recent[idx.vertex_index];
+                    if (corner.normal == idx.normal_index && corner.uv == idx.texcoord_index) {
+                        indices.push_back(corner.index);
+                        continue;
+                    }
+                    corner = {idx.normal_index, idx.texcoord_index, GLuint(vertices.size())};
 					float vx = attrib.vertices[3 * idx.vertex_index + 0];
 					float vy = attrib.vertices[3 * idx.vertex_index + 1];
 					float vz = attrib.vertices[3 * idx.vertex_index + 2];
@@ -153,7 +170,7 @@ namespace gps {
 
 					vertices.push_back(currentVertex);
 
-					indices.push_back((GLuint)(index_offset + v));
+					indices.push_back(corner.index);
 				}
 
 				index_offset += fv;

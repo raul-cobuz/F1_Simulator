@@ -18,7 +18,10 @@ const std::vector<Circuit>& circuitCatalog();
 extern int selectedCircuit;
 void selectCircuit(int index);
 
+enum class Surface { Matte = -1, Plain = 0, Asphalt = 1, Paint = 2 };
 struct SceneAsset {
+    Surface surface = Surface::Plain;
+    bool relief = false;
     std::string name;
     gps::Model3D model;
     glm::mat4 transform{1.0f};

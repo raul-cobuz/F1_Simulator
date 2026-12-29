@@ -629,10 +629,16 @@ static void renderSetupControls(GarageSetup& setup, bool parcFerme) {
 
 static void graphicsSettings() {
     static int level, percent;
+    static Graphics::Scaling settings;
+    static Graphics::Upscaler upscaler;
+    static float sharpening;
     static bool resetEffects;
     if (ImGui::Button("Graphics...")) {
         level = Graphics::quality;
-        percent = Graphics::scale;
+        percent = Graphics::manualScale;
+        settings = Graphics::scaling;
+        upscaler = Graphics::upscaler;
+        sharpening = Graphics::sharpening;
         resetEffects = false;
         ImGui::OpenPopup("Graphics settings");
     }
@@ -653,17 +659,41 @@ static void graphicsSettings() {
                          "Full reflections, light shafts and parallax");
     }
     ImGui::Spacing();
-    ImGui::TextUnformatted("Render scale");
-    ImGui::SetNextItemWidth(240);
-    ImGui::SliderInt("##scale", &percent, 50, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::Checkbox("Automatic resolution scaling", &settings.automatic);
+    if (settings.automatic) {
+        ImGui::SetNextItemWidth(130);
+        if (ImGui::BeginCombo("Target FPS", std::to_string(settings.target).c_str())) {
+            for (int fps : Graphics::targets)
+                if (ImGui::Selectable(std::to_string(fps).c_str(), settings.target == fps)) settings.target = fps;
+            ImGui::EndCombo();
+        }
+        ImGui::SliderInt("Minimum", &settings.minimum, 50, settings.maximum, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderInt("Maximum", &settings.maximum, settings.minimum, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    } else {
+        ImGui::TextUnformatted("Render scale");
+        ImGui::SetNextItemWidth(240);
+        ImGui::SliderInt("##scale", &percent, 50, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SameLine();
+        if (ImGui::Button("Native")) percent = 100;
+    }
+    const int preview = settings.automatic ? std::clamp(Graphics::scale, settings.minimum, settings.maximum) : percent;
+    ImGui::Text("Scene %d x %d   HUD %d x %d", Graphics::scaled(fbWidth, preview),
+                Graphics::scaled(fbHeight, preview), fbWidth, fbHeight);
+    ImGui::Spacing();
+    int upscalerIdx = upscaler == Graphics::Upscaler::Temporal ? 1 : 0;
+    ImGui::TextUnformatted("Upscaling");
+    ImGui::RadioButton("Temporal Upscaling", &upscalerIdx, 1);
     ImGui::SameLine();
-    if (ImGui::Button("Native")) percent = 100;
-    ImGui::Text("Scene %d x %d   HUD %d x %d", Graphics::scaled(fbWidth, percent),
-                Graphics::scaled(fbHeight, percent), fbWidth, fbHeight);
+    ImGui::RadioButton("Legacy TAA", &upscalerIdx, 0);
+    upscaler = upscalerIdx == 1 ? Graphics::Upscaler::Temporal : Graphics::Upscaler::TAA;
+    ImGui::SetNextItemWidth(240);
+    ImGui::SliderFloat("CAS sharpening", &sharpening, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::Separator();
     if (ImGui::Button("Apply", ImVec2(145, 26))) {
         if (resetEffects) Graphics::apply(level, percent);
-        else Graphics::scale = percent;
+        Graphics::upscaler = upscaler;
+        Graphics::sharpening = std::clamp(sharpening, 0.0f, 1.0f);
+        Graphics::configure(settings, percent);
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
@@ -815,6 +845,7 @@ void renderUI() {
     ImGui::Checkbox("Performance overlay (F6)", &Performance::overlay);
     ImGui::Checkbox("Frustum culling", &frustumCullingEnabled);
     ImGui::Checkbox("Occlusion culling", &occlusionCullingEnabled);
+    ImGui::Checkbox("Opaque Z-prepass", &zPrepassEnabled);
     ImGui::Text("Occlusion tests (main view): %u", mainViewStats.occlusionTests);
     ImGui::Text("Mesh triangles submitted (main view): %u / %u", mainViewStats.submittedTriangles, mainViewStats.totalTriangles);
     ImGui::Checkbox("Level of detail", &lodEnabled);
@@ -844,7 +875,13 @@ void renderUI() {
     ImGui::SliderFloat("Reflection strength", &planarReflectionStrength, 0.0f, 1.0f, "%.2f");
     ImGui::Checkbox("Ambient occlusion (SSAO)", &ssaoEnabled);
     ImGui::SliderFloat("AO strength", &ssaoStrength, 0.0f, 2.0f, "%.2f");
-    ImGui::Checkbox("TAA", &taaEnabled);
+    ImGui::Checkbox("TAA / Temporal upscaling", &taaEnabled);
+    if (taaEnabled) {
+        bool temporal = Graphics::upscaler == Graphics::Upscaler::Temporal;
+        if (ImGui::Checkbox("Native temporal upscaling", &temporal))
+            Graphics::upscaler = temporal ? Graphics::Upscaler::Temporal : Graphics::Upscaler::TAA;
+    }
+    ImGui::SliderFloat("CAS sharpening", &Graphics::sharpening, 0.0f, 1.0f, "%.2f");
     ImGui::SliderFloat("Motion blur", &motionBlurStrength, 0.0f, 1.0f, "%.2f");
     ImGui::Checkbox("Parallax", &parallaxEnabled);
     ImGui::Checkbox("Normal mapping", &normalMappingEnabled);

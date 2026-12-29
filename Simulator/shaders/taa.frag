@@ -1,5 +1,8 @@
 #version 410 core
 
+uniform ivec2 activeSize;
+uniform ivec2 historySize;
+
 in vec2 vTexCoord;
 out vec4 fColor;
 
@@ -14,26 +17,25 @@ uniform float blend;
 // Per-object velocity-buffer reprojection with 3x3 closest-depth velocity dilation
 // to eliminate ghosting on fast-moving F1 cars and spinning wheels.
 void main() {
-    vec3 current = texture(currentTexture, vTexCoord).rgb;
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec3 current = texelFetch(currentTexture, pixel, 0).rgb;
     if (blend <= 0.001) { fColor = vec4(current, 1.0); return; }
 
-    vec2 texel = 1.0 / vec2(textureSize(currentTexture, 0));
 
     // Closest-depth 3x3 dilation: pick the foreground velocity on moving object silhouettes.
     float closestDepth = 1.0;
-    vec2 bestOffset = vec2(0.0);
+    ivec2 closest = pixel;
     vec3 lo = current, hi = current;
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
-            vec2 offset = vec2(x, y) * texel;
-            vec2 sampleUV = vTexCoord + offset;
-            vec3 c = texture(currentTexture, sampleUV).rgb;
+            ivec2 q = clamp(pixel + ivec2(x, y), ivec2(0), activeSize - 1);
+            vec3 c = texelFetch(currentTexture, q, 0).rgb;
             lo = min(lo, c);
             hi = max(hi, c);
-            float d = texture(depthTexture, sampleUV).r;
+            float d = texelFetch(depthTexture, q, 0).r;
             if (d < closestDepth) {
                 closestDepth = d;
-                bestOffset = offset;
+                closest = q;
             }
         }
     }
@@ -45,14 +47,15 @@ void main() {
         vec4 prevClip = prevViewProjection * vec4(worldH.xyz / worldH.w, 1.0);
         prevUV = prevClip.xy / prevClip.w * 0.5 + 0.5;
     } else {
-        vec2 velocity = texture(velocityTexture, vTexCoord + bestOffset).rg;
+        vec2 velocity = texelFetch(velocityTexture, closest, 0).rg;
         prevUV = vTexCoord - velocity;
     }
 
     vec3 history = current;
     bool validHistory = prevUV.x > 0.0 && prevUV.x < 1.0 && prevUV.y > 0.0 && prevUV.y < 1.0;
     if (validHistory) {
-        history = texture(historyTexture, prevUV).rgb;
+        vec2 pos = clamp(prevUV * vec2(historySize), vec2(0.5), vec2(historySize) - 0.5);
+        history = texture(historyTexture, pos / vec2(textureSize(historyTexture, 0))).rgb;
     }
     history = clamp(history, lo, hi);
 

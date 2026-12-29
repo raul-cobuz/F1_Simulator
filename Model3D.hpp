@@ -21,6 +21,8 @@ namespace gps {
 
 		void Draw(const gps::Shader& shaderProgram, const Frustum* frustum, CullingStats& stats,
                   const Model3D* materialSource = nullptr);
+		void DrawCached(const gps::Shader& shaderProgram, CullingStats& stats,
+                        const Model3D* materialSource = nullptr);
 
 		void DrawInstanced(const gps::Shader& shaderProgram, GLsizei count = -1);
 
@@ -28,6 +30,11 @@ namespace gps {
 		void SetInstanceBuffer(GLuint vbo);
 		GLuint GetInstanceBuffer();
 
+        unsigned triangles() const {
+            unsigned total = 0;
+            for (const auto& mesh : meshes) total += mesh.triangles();
+            return total;
+        }
         const Bounds& localBounds() const { return bounds; }
 
     private:

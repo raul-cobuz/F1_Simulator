@@ -1,4 +1,6 @@
 #include "Game.hpp"
+#include <algorithm>
+#include <tuple>
 
 #include "json.hpp"
 using json = nlohmann::json;
@@ -24,6 +26,9 @@ const std::vector<Circuit>& circuitCatalog() {
 static std::unique_ptr<SceneAsset> loadFrom(const std::string& directory, const std::string& name) {
     auto asset = std::make_unique<SceneAsset>();
     asset->name = name;
+    if (name == "track") asset->surface = Surface::Asphalt;
+    else if (name == "ground" || name == "gravel" || name == "trees") asset->surface = Surface::Matte;
+    asset->relief = name == "track" || name == "curbs" || name == "barriers" || name == "pit_building";
     try {
         asset->model.LoadModel(directory + "/" + name + ".obj");
     } catch (const std::exception& e) {
@@ -151,6 +156,10 @@ void selectCircuit(int index) {
             sceneAssets.push_back(loadFrom(circuit.directory, name));
     }
     for (const auto& name : circuit.sharedScenery) addAsset(name);
+    // Keep the road first for depth rejection, then group opaque material settings.
+    std::stable_sort(sceneAssets.begin(), sceneAssets.end(), [](const auto& a, const auto& b) {
+        return std::tie(a->surface, a->relief) > std::tie(b->surface, b->relief);
+    });
     cars = {};
     glfwSetWindowTitle(myWindow.getWindow(), circuit.name.c_str());
     initCars();

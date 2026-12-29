@@ -1,3 +1,4 @@
+#include "Graphics.hpp"
 #include "Performance.hpp"
 #include "Game.hpp"
 
@@ -350,7 +351,7 @@ void keyboardCallback(GLFWwindow* window, int key, int scancode, int action, int
 }
 
 void initOpenGLWindow() {
-    myWindow.Create(1280, 800, "Monza | Autodromo Nazionale");
+    myWindow.Create(Graphics::windowWidth, Graphics::windowHeight, "Monza | Autodromo Nazionale", Graphics::borderlessWindow);
 }
 
 void setWindowCallbacks() {

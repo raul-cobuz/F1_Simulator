@@ -1,5 +1,7 @@
 #version 410 core
 
+uniform ivec2 activeSize;
+
 uniform sampler2D depthTexture;
 uniform mat4 invProjection;
 uniform float focalPixels;
@@ -20,7 +22,7 @@ vec3 axisDelta(ivec2 p, ivec2 axis, ivec2 size, vec3 center) {
 }
 
 void main() {
-    ivec2 size = textureSize(depthTexture, 0);
+    ivec2 size = activeSize;
     ivec2 p = ivec2(gl_FragCoord.xy) * 2;
     vec3 center = positionAt(p, size);
     float depth = -center.z;

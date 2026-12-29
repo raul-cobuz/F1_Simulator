@@ -5,6 +5,7 @@
 namespace gps {
 
 	namespace {
+        GLuint boundTextures[2]{};
 		GLuint getWhiteTexture() {
 			static GLuint texture = 0;
 			if (texture == 0) {
@@ -29,20 +30,42 @@ namespace gps {
         if (vertices.size() <= 65536) indexType = GL_UNSIGNED_SHORT;
 
 		for (const auto& v : vertices) bounds.include(v.Position);
-		// Adjacent triangles in the generated circuits usually share a location.
-		// Keep the original primitive order and reuse the existing index buffer.
-		constexpr GLsizei chunkSize = 3 * 128;
-		const GLsizei size = static_cast<GLsizei>(indices.size());
-		if (size > chunkSize && glm::any(glm::greaterThan(bounds.high - bounds.low, glm::vec3(32.f)))) {
-			for (GLsizei first = 0; first < size; first += chunkSize) {
-				Chunk chunk{{}, first, std::min(chunkSize, size - first)};
-				for (GLsizei i = first; i < first + chunk.count; ++i)
-					chunk.bounds.include(vertices[indices[i]].Position);
-				chunks.push_back(chunk);
-			}
-			counts.reserve(chunks.size());
-			offsets.reserve(chunks.size());
-		}
+        // A circuit atlas can contain buildings, barriers and scenery kilometres
+        // apart. Group nearby triangles within this material for multi-draw.
+        const GLsizei size = indexCount;
+        if (size > 384 && glm::any(glm::greaterThan(bounds.high - bounds.low, glm::vec3(32.f)))) {
+            struct Triangle { int x, z; GLsizei first; };
+            std::vector<Triangle> order;
+            order.reserve(size / 3);
+            for (GLsizei i = 0; i < size; i += 3) {
+                const glm::vec3 center = (vertices[indices[i]].Position + vertices[indices[i+1]].Position
+                                        + vertices[indices[i+2]].Position) / 3.f;
+                order.push_back({int(std::floor(center.x / 32.f)), int(std::floor(center.z / 32.f)), i});
+            }
+            std::stable_sort(order.begin(), order.end(), [](const Triangle& a, const Triangle& b) {
+                return a.x != b.x ? a.x < b.x : a.z < b.z;
+            });
+            std::vector<GLuint> sorted;
+            sorted.reserve(size);
+            int x = 0, z = 0;
+            for (const auto& tri : order) {
+                if (chunks.empty() || x != tri.x || z != tri.z || chunks.back().count == 384) {
+                    chunks.push_back({{}, GLsizei(sorted.size()), 0});
+                    x = tri.x;
+                    z = tri.z;
+                }
+                auto& chunk = chunks.back();
+                for (int j = 0; j < 3; ++j) {
+                    const GLuint index = indices[tri.first + j];
+                    sorted.push_back(index);
+                    chunk.bounds.include(vertices[index].Position);
+                }
+                chunk.count += 3;
+            }
+            indices.swap(sorted);
+            counts.reserve(chunks.size());
+            offsets.reserve(chunks.size());
+        }
 		setupMesh(vertices, indices);
 	}
 
@@ -54,6 +77,8 @@ namespace gps {
 	void Mesh::Draw(const gps::Shader& shader, const Frustum* frustum, CullingStats& stats,
                   const std::vector<Texture>& material) {
         stats.totalTriangles += indexCount / 3;
+        culledVisible = false;
+        culledTriangles = 0;
         if (frustum && !frustum->intersects(bounds)) return;
         counts.clear();
         offsets.clear();
@@ -61,7 +86,7 @@ namespace gps {
             GLsizei end = -1;
             for (const auto& chunk : chunks) {
                 if (!frustum->intersects(chunk.bounds)) continue;
-                stats.submittedTriangles += chunk.count / 3;
+                culledTriangles += chunk.count / 3;
                 if (chunk.first == end) {
                     counts.back() += chunk.count;
                 } else {
@@ -72,9 +97,19 @@ namespace gps {
             }
             if (counts.empty()) return;
         } else {
-            stats.submittedTriangles += indexCount / 3;
+            culledTriangles = indexCount / 3;
         }
+        stats.submittedTriangles += culledTriangles;
+        culledVisible = true;
 		drawInternal(shader, -1, material);
+	}
+
+	void Mesh::DrawCached(const gps::Shader& shader, CullingStats& stats,
+                          const std::vector<Texture>& material) {
+        stats.totalTriangles += indexCount / 3;
+        if (!culledVisible) return;
+        stats.submittedTriangles += culledTriangles;
+        drawInternal(shader, -1, material);
 	}
 
 	void Mesh::DrawInstanced(const gps::Shader& shader, GLsizei count) {
@@ -113,56 +148,30 @@ namespace gps {
 		glBindVertexArray(0);
 	}
 
-	void Mesh::drawInternal(const gps::Shader& shader, GLsizei count, const std::vector<Texture>& material) {
+    void Mesh::resetMaterialBindings() {
+        boundTextures[0] = boundTextures[1] = 0;
+    }
 
-		shader.useShaderProgram();
+    // renderWorld and renderShadowPass bind the active program before submission.
+    void Mesh::drawInternal(const gps::Shader& shader, GLsizei count, const std::vector<Texture>& material) {
         glUniform3fv(shader.getUniformLocation("decodeOrigin"), 1, &decodeOrigin.x);
         glUniform3fv(shader.getUniformLocation("decodeExtent"), 1, &decodeExtent.x);
-
-		const bool bindTextures = shader.hasTextureUniforms();
-		bool hasDiffuse = false;
-		bool hasSpecular = false;
-		GLuint boundMask = 0;
-
-		if (bindTextures) {
-			// Set textures using cached uniform locations on the shader.
-			for (GLuint i = 0; i < material.size(); i++) {
-				GLint loc = -1;
-				const std::string& type = material[i].type;
-				if (type == "diffuseTexture") {
-					loc = shader.diffuseTextureLoc;
-					hasDiffuse = true;
-				} else if (type == "specularTexture") {
-					loc = shader.specularTextureLoc;
-					hasSpecular = true;
-				} else if (type == "ambientTexture") {
-					loc = shader.ambientTextureLoc;
-				} else {
-					loc = shader.getUniformLocation(type);
-				}
-
-				if (loc >= 0) {
-					glActiveTexture(GL_TEXTURE0 + i);
-					glUniform1i(loc, i);
-					glBindTexture(GL_TEXTURE_2D, material[i].id);
-					if (i < 32) boundMask |= (1u << i);
-				}
-			}
-
-			GLuint white = 0;
-			if (!hasDiffuse && shader.diffuseTextureLoc >= 0) {
-				white = getWhiteTexture();
-				glActiveTexture(GL_TEXTURE0 + 6);
-				glBindTexture(GL_TEXTURE_2D, white);
-				glUniform1i(shader.diffuseTextureLoc, 6);
-			}
-			if (!hasSpecular && shader.specularTextureLoc >= 0) {
-				if (white == 0) white = getWhiteTexture();
-				glActiveTexture(GL_TEXTURE0 + 7);
-				glBindTexture(GL_TEXTURE_2D, white);
-				glUniform1i(shader.specularTextureLoc, 7);
-			}
-		}
+        if (shader.hasTextureUniforms()) {
+            GLuint ids[2]{};
+            for (const auto& texture : material) {
+                if (texture.type == "diffuseTexture") ids[0] = texture.id;
+                if (texture.type == "specularTexture") ids[1] = texture.id;
+            }
+            for (int unit = 0; unit < 2; ++unit) {
+                if (ids[unit] && boundTextures[unit] == ids[unit]) continue;
+                glActiveTexture(GL_TEXTURE0 + unit);
+                if (!ids[unit]) ids[unit] = getWhiteTexture();
+                if (boundTextures[unit] != ids[unit]) {
+                    glBindTexture(GL_TEXTURE_2D, ids[unit]);
+                    boundTextures[unit] = ids[unit];
+                }
+            }
+        }
 
 		glBindVertexArray(this->buffers.VAO);
         Performance::draw();
@@ -174,27 +183,6 @@ namespace gps {
 		} else {
 			glDrawElements(GL_TRIANGLES, indexCount, indexType, 0);
 		}
-		glBindVertexArray(0);
-
-		if (bindTextures) {
-			for (GLuint i = 0; i < material.size(); i++) {
-				if (i >= 32 || (boundMask & (1u << i))) {
-					glActiveTexture(GL_TEXTURE0 + i);
-					glBindTexture(GL_TEXTURE_2D, 0);
-				}
-			}
-
-			if (!hasDiffuse && shader.diffuseTextureLoc >= 0) {
-				glActiveTexture(GL_TEXTURE0 + 6);
-				glBindTexture(GL_TEXTURE_2D, 0);
-			}
-			if (!hasSpecular && shader.specularTextureLoc >= 0) {
-				glActiveTexture(GL_TEXTURE0 + 7);
-				glBindTexture(GL_TEXTURE_2D, 0);
-			}
-			glActiveTexture(GL_TEXTURE0);
-		}
-
     }
 
     void Mesh::setupMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices) {

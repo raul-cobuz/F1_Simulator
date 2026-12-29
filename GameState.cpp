@@ -132,8 +132,12 @@ GLuint shadowMap = 0;
 
 gps::Shader blurShader;
 gps::Shader postShader;
-gps::Shader ssrShader;
+gps::Shader ssrShader, ssrResolveShader;
 gps::Shader taaShader;
+gps::Shader taauPrepShader;
+gps::Shader taauShader;
+gps::Shader taauDirectShader;
+gps::Shader casShader;
 gps::Shader volumetricShader;
 gps::Shader racingLineShader;
 bool bloomEnabled = true;
@@ -192,14 +196,6 @@ GLint postVelocityLoc = -1;
 GLint postInvViewProjectionLoc = -1;
 GLint postPrevViewProjectionLoc = -1;
 GLint postMotionBlurLoc = -1;
-GLint ssrSceneLoc = -1;
-GLint ssrDepthLoc = -1;
-GLint ssrViewProjectionLoc = -1;
-GLint ssrInvViewProjectionLoc = -1;
-GLint ssrViewLoc = -1;
-GLint ssrCameraPosLoc = -1;
-GLint ssrSkyColorLoc = -1;
-GLint ssrWetnessLoc = -1;
 GLint taaCurrentLoc = -1;
 GLint taaHistoryLoc = -1;
 GLint taaDepthLoc = -1;
@@ -219,6 +215,7 @@ std::vector<int> tileIndices(LIGHT_TILE_X * LIGHT_TILE_Y * MAX_TILE_LIGHTS, 0);
 
 bool frustumCullingEnabled = true;
 bool occlusionCullingEnabled = true;
+bool zPrepassEnabled = true;
 gps::CullingStats mainViewStats;
 int visiblePineCount = 0;
 

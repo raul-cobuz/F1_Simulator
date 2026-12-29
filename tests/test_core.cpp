@@ -2,6 +2,7 @@
 #include "GameTypes.hpp"
 #include "Frustum.hpp"
 #include "LevelOfDetail.hpp"
+#include "Graphics.hpp"
 #include "MeshPacking.hpp"
 #include "Race.hpp"
 #include "Track.hpp"
@@ -30,6 +31,49 @@ void checkNear(float actual, float expected, float tolerance, const char* what) 
 } // namespace
 
 int main() {
+    for (int fps : Graphics::targets) {
+        Graphics::Scaling config{true, 68, 96, fps};
+        Graphics::ScaleController controller;
+        int scale = 96;
+        const double budget = 1000.0 / fps;
+        for (int i = 0; i < fps * 3; ++i) {
+            const int previous = scale;
+            scale = controller.update(1.4 * budget, scale, config);
+            check(scale >= 68 && previous - scale <= 4, "bounded resolution reduction");
+        }
+        check(scale == 68, "persistent overload reaches minimum");
+        for (int i = 0; i < fps * 12; ++i) scale = controller.update(.5 * budget, scale, config);
+        check(scale == 96, "sustained headroom restores maximum");
+        controller = {};
+        for (int i = 0; i < fps * 2; ++i)
+            scale = controller.update((i == fps ? 2.0 : .78) * budget, scale, config);
+        check(scale == 96, "one slow frame does not lower resolution");
+        controller = {};
+        for (int i = 0; i < fps * 2; ++i) scale = controller.update(budget, scale, config, false);
+        check(scale == 96, "VSync fallback holds scale at the target");
+    }
+    Graphics::configure({true, 60, 100, 60}, 100);
+    const auto oldGeneration = Graphics::generation;
+    for (int i = 0; i < 80; ++i) Graphics::observe(25, oldGeneration, true);
+    check(Graphics::scale == 96, "late queries cannot trigger repeated reductions");
+    Graphics::configure({}, 100);
+
+    // Temporal upscaling helpers: Halton sequence, adaptive jitter phases, and negative mip bias.
+    checkNear(Graphics::halton(1, 2), 0.5f, 1e-6f, "halton base-2 sample 1");
+    checkNear(Graphics::halton(2, 2), 0.25f, 1e-6f, "halton base-2 sample 2");
+    checkNear(Graphics::halton(3, 2), 0.75f, 1e-6f, "halton base-2 sample 3");
+    checkNear(Graphics::halton(1, 3), 1.f / 3.f, 1e-6f, "halton base-3 sample 1");
+    checkNear(Graphics::halton(2, 3), 2.f / 3.f, 1e-6f, "halton base-3 sample 2");
+    check(Graphics::jitterPhaseCount(1920, 1920, Graphics::Upscaler::Temporal) == 8, "native scale uses 8 jitter phases");
+    check(Graphics::jitterPhaseCount(1152, 1920, Graphics::Upscaler::Temporal) == 23, "60% scale expands jitter phases");
+    check(Graphics::jitterPhaseCount(960, 1920, Graphics::Upscaler::Temporal) == 32, "50% scale caps jitter phases at 32");
+    check(Graphics::jitterPhaseCount(1152, 1920, Graphics::Upscaler::TAA) == 8, "legacy TAA keeps 8 jitter phases");
+    checkNear(Graphics::textureMipBias(1920, 1920, Graphics::Upscaler::Temporal), 0.f, 1e-6f, "native scale has zero mip bias");
+    checkNear(Graphics::textureMipBias(1152, 1920, Graphics::Upscaler::TAA), 0.f, 1e-6f, "legacy TAA has zero mip bias");
+    check(Graphics::textureMipBias(1152, 1920, Graphics::Upscaler::Temporal) < -0.5f &&
+          Graphics::textureMipBias(1152, 1920, Graphics::Upscaler::Temporal) > -1.0f,
+          "temporal upscaling applies conservative negative mip bias");
+
     // Exercise a flat mesh with a negative origin and one near-maximum span.
     const glm::vec3 origin(-80, 2, -4), extent(160, 0, 5), vertex(1.235f, 2, .4f);
     const glm::vec3 normal = glm::normalize(glm::vec3(-1, .2f, .8f));

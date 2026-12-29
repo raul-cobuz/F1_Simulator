@@ -8,6 +8,7 @@ uniform sampler2D depthTexture;
 uniform sampler2DArray evenRows;
 uniform sampler2DArray oddRows;
 uniform ivec2 grid;
+uniform int bandsPerRow;
 uniform mat4 invViewProjection;
 uniform vec3 cameraPos;
 uniform vec4 mirrorPlane;
@@ -20,10 +21,10 @@ vec4 endpoint(vec2 uv, int slice) {
 }
 
 vec4 prefix(vec2 uv, float distanceAlongRay) {
-    int slice = min(63, int(8.0 * log2(1.0 + distanceAlongRay * 0.25)));
-    float nearEdge = 4.0 * (exp2(float(slice) / 8.0) - 1.0);
-    float farEdge = 4.0 * (exp2(float(slice + 1) / 8.0) - 1.0);
-    float fraction = clamp((distanceAlongRay - nearEdge) / (farEdge - nearEdge), 0.0, 1.0);
+    float stepSize = float(bandsPerRow) / 8.0;
+    int slice = min(64 / bandsPerRow - 1, int(log2(1.0 + distanceAlongRay * 0.25) / stepSize));
+    float edge = 4.0 * exp2(float(slice) * stepSize);
+    float fraction = clamp((distanceAlongRay + 4.0 - edge) / (edge * (exp2(stepSize) - 1.0)), 0.0, 1.0);
     vec4 a = endpoint(uv, slice - 1);
     vec4 b = endpoint(uv, slice);
     // Interpolate by absorbed light for thick slices. The thin limit is linear.

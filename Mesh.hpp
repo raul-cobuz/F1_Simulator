@@ -60,9 +60,14 @@ namespace gps {
 
 	    void Draw(const gps::Shader& shader, const Frustum* frustum, CullingStats& stats,
                   const std::vector<Texture>& material);
+	    void DrawCached(const gps::Shader& shader, CullingStats& stats,
+                        const std::vector<Texture>& material);
 	    void DrawInstanced(const gps::Shader& shader, GLsizei count = -1);
 	    void SetupInstances(const std::vector<glm::mat4>& transforms);
 	    void SetInstanceBuffer(GLuint vbo);
+
+        static void resetMaterialBindings();
+        unsigned triangles() const { return indexCount / 3; }
 
     private:
         /*  Render data  */
@@ -77,6 +82,8 @@ namespace gps {
         std::vector<Chunk> chunks;
         std::vector<GLsizei> counts;
         std::vector<const void*> offsets;
+        bool culledVisible = false;
+        unsigned culledTriangles = 0;
         Buffers buffers;
         GLsizei instanceCount = 0;
 

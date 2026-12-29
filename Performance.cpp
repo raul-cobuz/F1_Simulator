@@ -17,13 +17,18 @@ unsigned drawCalls = 0;
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr const char* names[] = {"Shadows", "Planar", "World", "SSAO", "Effects",
-                                 "SSR", "Fog", "TAA", "Bloom", "Composite"};
+                                 "SSR", "Fog", "TAA", "Bloom", "Composite", "CAS"};
 static_assert(std::size(names) == Count);
 struct Sample {
     double frame = 0, cpu = 0;
     std::array<double, Count> passes{};
     unsigned draws = 0, models = 0, triangles = 0;
     int pines = 0;
+    int scale = 100, width = 0, height = 0;
+    unsigned generation = 0;
+    bool warmup = false;
+    double worldCpu = 0;
+    unsigned worldDraws = 0;
     double gpu() const { return std::accumulate(passes.begin(), passes.end(), 0.0); }
 };
 struct Slot {
@@ -61,8 +66,13 @@ void collect(bool wait) {
             slot.sample.passes[i] = double(ns) / 1e6;
             slot.used[i] = false;
         }
-        if (!benchmarking && samples.size() == history) samples.erase(samples.begin());
-        samples.push_back(slot.sample);
+        const Sample& sample = slot.sample;
+        if (Graphics::scaling.automatic)
+            Graphics::observe(gpuTimers ? sample.gpu() : sample.frame, sample.generation, gpuTimers);
+        if (!sample.warmup && (overlay || benchmarking)) {
+            if (!benchmarking && samples.size() == history) samples.erase(samples.begin());
+            samples.push_back(sample);
+        }
         head = (head + 1) % queue.size();
         --pending;
     }
@@ -77,7 +87,7 @@ double percentile(std::vector<double> values, double fraction) {
 float animationTime() { return benchmarking ? fixedTime : float(glfwGetTime()); }
 
 void beginFrame() {
-    if (!overlay && !benchmarking) {
+    if (!overlay && !benchmarking && !Graphics::scaling.automatic) {
         if (!samples.empty() || pending) {
             samples.clear();
             pending = head = 0;
@@ -100,14 +110,25 @@ void beginFrame() {
     }
     active = &queue[(head + pending) % queue.size()];
     active->sample = {};
+    active->sample.generation = Graphics::generation;
+    active->sample.scale = Graphics::scale;
     drawCalls = 0;
     recording = true;
 }
 
 void pass(Pass next) {
-    if (!recording || !gpuTimers) return;
-    if (current != Count) glEndQuery(GL_TIME_ELAPSED);
+    if (!recording) return;
+    if (current == World) {
+        active->sample.worldCpu = elapsed() - active->sample.worldCpu;
+        active->sample.worldDraws = drawCalls - active->sample.worldDraws;
+    }
+    if (next == World) {
+        active->sample.worldCpu = elapsed();
+        active->sample.worldDraws = drawCalls;
+    }
+    if (gpuTimers && current != Count) glEndQuery(GL_TIME_ELAPSED);
     current = next;
+    if (!gpuTimers) return;
     if (next != Count) {
         active->used[next] = true;
         glBeginQuery(GL_TIME_ELAPSED, active->queries[next]);
@@ -117,6 +138,8 @@ void pass(Pass next) {
 void endScene() {
     if (!recording) return;
     pass(Count);
+    active->sample.width = Graphics::width;
+    active->sample.height = Graphics::height;
     active->sample.draws = drawCalls;
     active->sample.models = mainViewStats.models;
     active->sample.triangles = mainViewStats.submittedTriangles;
@@ -160,6 +183,14 @@ void display() {
     ImGui::TextColored(mint, "PERFORMANCE    %d x %d    [F6]", fbWidth, fbHeight);
     ImGui::TextDisabled("%s   %d%%   Scene %d x %d", Graphics::custom() ? "Custom" : Graphics::preset().name,
                         Graphics::scale, Graphics::width, Graphics::height);
+    ImGui::TextDisabled("%s   CAS %.0f%%", taaEnabled ? Graphics::upscalerName() : "AA Off",
+                        Graphics::sharpening * 100.f);
+    if (Graphics::scaling.automatic) {
+        const auto& cfg = Graphics::scaling;
+        ImGui::TextColored(mint, "Auto %d FPS   %d-%d%%", cfg.target, cfg.minimum, cfg.maximum);
+        ImGui::TextDisabled("%s %.2f ms   Budget %.2f ms", gpuTimers ? "GPU avg" : "Frame avg",
+                            Graphics::controller.average, 1000.0 / cfg.target);
+    }
     if (samples.empty()) {
         ImGui::TextDisabled("Collecting frames...");
     } else {
@@ -241,8 +272,11 @@ void writeResults(std::ostream& out, const std::string& circuit, const char* con
             if (gpuTimers) out << ms;
         }
         out << ',' << s.draws << ',' << s.models << ',' << s.triangles << ',' << s.pines
-            << ',' << Graphics::preset().name << ',' << Graphics::scale << ',' << Graphics::width
-            << ',' << Graphics::height << '\n';
+            << ',' << Graphics::preset().name << ',' << s.scale << ',' << s.width
+            << ',' << s.height << ',' << s.worldCpu << ',' << s.worldDraws
+            << ',' << Graphics::scaling.automatic << ',' << Graphics::scaling.target
+            << ',' << Graphics::scaling.minimum << ',' << Graphics::scaling.maximum
+            << ',' << (taaEnabled ? Graphics::upscalerName() : "Off") << ',' << Graphics::sharpening << '\n';
     }
     out.flush();
     if (!out) throw std::runtime_error("Could not write benchmark results");
@@ -252,7 +286,9 @@ void writeResults(std::ostream& out, const std::string& circuit, const char* con
               << " | frame median " << percentile(frames,.5) << " ms | p95 " << percentile(frames,.95)
               << " ms | CPU median " << percentile(cpus,.5) << " ms";
     if (gpuTimers) std::cout << " | GPU median " << percentile(gpus,.5) << " ms";
-    std::cout << std::endl;
+    const double scaleSum = std::accumulate(samples.begin(), samples.end(), 0.0,
+        [](double total, const Sample& sample) { return total + sample.scale; });
+    std::cout << " | average scale " << scaleSum / samples.size() << "%" << std::endl;
 }
 }
 
@@ -263,9 +299,11 @@ void benchmark(const std::filesystem::path& output) {
     if (!out) throw std::runtime_error("Cannot create " + output.string());
     out << "circuit,weather,width,height,section,frame,frame_ms,cpu_ms,gpu_ms";
     for (auto name : names) out << ',' << name << "_ms";
-    out << ",scene_draws,main_models,main_mesh_triangles,main_pines,preset,scale_percent,render_width,render_height\n";
+    out << ",scene_draws,main_models,main_mesh_triangles,main_pines,preset,scale_percent,render_width,render_height,world_cpu_ms,world_draws,auto_scale,target_fps,min_scale,max_scale,upscaler,sharpening\n";
     std::cout << Graphics::preset().name << " at " << Graphics::scale << "% | scene "
-              << Graphics::width << " x " << Graphics::height << std::endl;
+              << Graphics::width << " x " << Graphics::height
+              << " | " << (taaEnabled ? Graphics::upscalerName() : "AA Off")
+              << " | CAS " << std::fixed << std::setprecision(2) << Graphics::sharpening << std::endl;
     benchmarking = true;
     glfwSwapInterval(0);
     GLFWwindow* window = myWindow.getWindow();
@@ -283,6 +321,10 @@ void benchmark(const std::filesystem::path& output) {
             glfwSetWindowTitle(window, ("Benchmark | " + name + " | " + conditions).c_str());
             weather.rain = weather.wetness = float(wet);
             samples.clear();
+            if (Graphics::scaling.automatic) {
+                Graphics::scale = std::clamp(Graphics::manualScale, Graphics::scaling.minimum, Graphics::scaling.maximum);
+                Graphics::resetTiming();
+            }
             for (int section = 0; section < sections; ++section) {
                 taaFirstFrame = true;
                 cloudTime = 0.f;
@@ -300,7 +342,10 @@ void benchmark(const std::filesystem::path& output) {
                     if (w != fbWidth || h != fbHeight)
                         throw std::runtime_error("Framebuffer size changed during benchmark");
                     if (frame == 0) glFinish();
-                    if (frame >= 0) beginFrame();
+                    if (frame >= 0 || Graphics::scaling.automatic) {
+                        beginFrame();
+                        active->sample.warmup = frame < 0;
+                    }
                     fixedTime = float(frame + warmup) / 60.f;
                     setBenchmarkScene(starts[section] + .8f * frame, section == 2 ? 5.f : 1.6f);
                     renderScene(1.f/60.f);
@@ -316,5 +361,73 @@ void benchmark(const std::filesystem::path& output) {
         }
     }
     std::cout << "Benchmark saved to " << output << std::endl;
+}
+
+void captureComparison(const std::filesystem::path& directory) {
+    std::filesystem::create_directories(directory);
+    benchmarking = true;
+    glfwSwapInterval(0);
+    GLFWwindow* window = myWindow.getWindow();
+    updateProjection(fbWidth, fbHeight);
+    skyTime = 12.f;
+    skyAnimated = false;
+    carsMoving = true;
+
+    struct Shot {
+        int track;
+        bool wet;
+        float distanceFraction;
+        float height;
+        const char* tag;
+    };
+    // Representative views covering cars, asphalt, barriers, pine vegetation, and distant Monaco buildings.
+    const std::array<Shot, 3> shots{{
+        {0, false, 0.0f,  1.6f, "monza_dry"},
+        {0, true,  0.63f, 5.0f, "monza_wet"},
+        {2, false, 0.63f, 5.0f, "monaco_dry"}
+    }};
+
+    std::vector<unsigned char> pixels(size_t(fbWidth) * size_t(fbHeight) * 3);
+    int loadedTrack = 0;
+    for (const auto& shot : shots) {
+        if (shot.track != loadedTrack) {
+            selectCircuit(shot.track);
+            loadedTrack = shot.track;
+        }
+        weather.rain = weather.wetness = shot.wet ? 1.f : 0.f;
+        taaFirstFrame = true;
+        cloudTime = 0.f;
+        rng.seed(2024);
+        rainParticles.assign(rainParticles.size(), RainParticle{});
+        rainParticleCursor = 0;
+        sprayAccumulator.fill(0);
+        std::fill(rainDrops.begin(), rainDrops.end(), glm::vec3(0, -10, 0));
+
+        const float startDist = shot.distanceFraction <= 0.f ? lapLength - 100.f : lapLength * shot.distanceFraction;
+        constexpr int frames = 32;
+        for (int frame = 0; frame < frames; ++frame) {
+            fixedTime = float(frame) / 60.f;
+            setBenchmarkScene(startDist + 0.8f * frame, shot.height);
+            renderScene(1.f / 60.f);
+            glfwPollEvents();
+            if (frame == frames - 1) {
+                glFinish();
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                glReadPixels(0, 0, fbWidth, fbHeight, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+            }
+            glfwSwapBuffers(window);
+        }
+        const auto path = directory / (std::string(shot.tag) + ".ppm");
+        std::ofstream out(path, std::ios::binary);
+        if (!out) throw std::runtime_error("Cannot write " + path.string());
+        out << "P6\n" << fbWidth << ' ' << fbHeight << "\n255\n";
+        for (int y = fbHeight - 1; y >= 0; --y) {
+            out.write(reinterpret_cast<const char*>(pixels.data() + size_t(y) * size_t(fbWidth) * 3),
+                      std::streamsize(fbWidth * 3));
+        }
+    }
+    benchmarking = false;
+    std::cout << "Captured comparison frames to " << directory << std::endl;
 }
 }

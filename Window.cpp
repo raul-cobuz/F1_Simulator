@@ -8,7 +8,7 @@ namespace {
 
 namespace gps {
 
-    void Window::Create(int width, int height, const char *title) {
+    void Window::Create(int width, int height, const char *title, bool borderless) {
         glfwSetErrorCallback(glfwErrorCallback);
 #ifdef __APPLE__
         glfwInitHint(GLFW_COCOA_CHDIR_RESOURCES, GLFW_FALSE);
@@ -25,6 +25,7 @@ namespace gps {
 
         //window scaling for HiDPI displays
         glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
+        if (borderless) glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
 
         //for sRBG framebuffer
         glfwWindowHint(GLFW_SRGB_CAPABLE, GLFW_TRUE);
@@ -32,7 +33,17 @@ namespace gps {
         //for antialising
         glfwWindowHint(GLFW_SAMPLES, 4);
 
-        this->window = glfwCreateWindow(width, height, title, NULL, NULL);
+        GLFWmonitor* monitor = nullptr;
+        if (borderless) {
+            GLFWmonitor* primary = glfwGetPrimaryMonitor();
+            if (primary) {
+                const GLFWvidmode* mode = glfwGetVideoMode(primary);
+                if (mode && width >= mode->width && height >= mode->height) {
+                    monitor = primary;
+                }
+            }
+        }
+        this->window = glfwCreateWindow(width, height, title, monitor, NULL);
         if (!this->window) {
             throw std::runtime_error("Could not create GLFW3 window!");
         }

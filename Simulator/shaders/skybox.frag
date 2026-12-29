@@ -123,5 +123,5 @@ void main() {
     color = mix(color, vec3(1.02, 1.05, 1.12), moonDisc * (1.0 - day) * (1.0 - clouds * 0.9));
 
     fColor = vec4(color, 1.0);
-    fBrightColor = vec4(moonLight * 2.5 + vec3(moonDisc) * (1.0 - day) + vec3(0.5) * star, 1.0);
+    fBrightColor = vec4(moonLight * 2.5 + vec3(moonDisc) * (1.0 - day) + vec3(0.5) * star, 0.0);
 }
