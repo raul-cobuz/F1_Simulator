@@ -1,6 +1,6 @@
 # Monza, Silverstone și Monaco — Simulator 3D OpenGL
 
-## Rulare la predare
+## Rulare
 
 Extrage arhiva potrivită și pornește aplicația direct. Este necesar un driver video cu suport pentru OpenGL 4.1.
 
@@ -188,8 +188,6 @@ Zona DRS de pe linia dreaptă principală traversează Start/Finish și se confi
 În **Team Radio** găsești ultimele opt transmisii și opțiunile audio. Motorul, pneurile, vibratorile/bordurile dependente de viteză, pietrișul, impacturile, ploaia, pistolul pneumatic, tonurile radio și click-urile subtile din meniu sunt sintetizate în timp real prin miniaudio 0.11.23. În **Audio** poți regla volumul general și nivelurile motorului, mediului și efectelor. Vocea opțională pe Linux folosește `espeak-ng` sau `spd-say`. Bannerul și istoricul funcționează și în modul silențios.
 
 Panoul **Tire telemetry** arată temperatura suprafeței și a miezului pentru fiecare roată, contactul cu pista și starea pneului. În **Dynamic Racing Line**, verde înseamnă accelerație, galben ridicarea accelerației, iar roșu frânare. Recomandarea ține cont de viteza și aderența curente.
-
-Pentru detalii tehnice complete (arhitectură, algoritmi, structuri de date și model grafic), consultați [docs/documentatie-proiect.pdf](docs/documentatie-proiect.pdf).
 
 ## Grand Prix race control
 
